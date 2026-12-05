@@ -798,14 +798,12 @@ async function productsHandler(req, res, { requestId, safeBody } = {}) {
           });
         }
 
-        // Empty catalog wipe guard
+        // Empty catalog wipe guard (Permanently Blocked - No Admin Deletion Policy)
         if (productList.length === 0) {
-          if (confirmHeader !== "CONFIRM_EMPTY_PRODUCTS_CATALOG") {
-            return res.status(400).json({
-              success: false,
-              error: "تفريغ الكتالوج بالكامل يتطلب ترويسة تأكيد خاصة: 'x-destructive-confirm: CONFIRM_EMPTY_PRODUCTS_CATALOG'."
-            });
-          }
+          return res.status(403).json({
+            success: false,
+            error: "تم تعطيل تفريغ أو حذف الكتالوج نهائياً حفاظاً على سلامة البيانات."
+          });
         }
 
         if (productList.length > MAX_BULK_PRODUCTS_COUNT) {
@@ -842,8 +840,9 @@ async function productsHandler(req, res, { requestId, safeBody } = {}) {
 
         assertSafeRtdbPayload(validatedMap);
 
+        // Non-destructive atomic upsert (PATCH) so existing products cannot be deleted by omission
         const rtdbRes = await firebaseFetch(buildSafeRtdbPath("products"), {
-          method: "PUT",
+          method: "PATCH",
           cache: "no-store",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(validatedMap)
@@ -990,7 +989,7 @@ async function productsHandler(req, res, { requestId, safeBody } = {}) {
         allowedKeys: [
           "name", "price", "stock", "active", "featured", "image", "secondaryImage",
           "description", "shortDescription", "category", "adminNotes", "costPrice", "updatedAt",
-          "deleted_at", "status"
+          "status"
         ]
       });
 
@@ -1010,125 +1009,13 @@ async function productsHandler(req, res, { requestId, safeBody } = {}) {
     }
 
     // -------------------------------------------------------------------------
-    // 5. DELETE: Safe Deletion Engine (Relational Integrity Check + Soft Delete)
+    // 5. DELETE: Permanently Disabled (No Admin Deletion Policy)
     // -------------------------------------------------------------------------
     if (req.method === "DELETE") {
-      const rawId = req.query?.id || (req.body && typeof req.body === "object" ? req.body.id : null);
-      const isForceHard = req.query?.force_hard === "1" || req.query?.force_hard === "true" || (req.body && req.body.forceHard === true);
-
-      // Strict Type & Non-Empty Check
-      if (typeof rawId !== "string" || !rawId.trim()) {
-        return res.status(400).json({
-          success: false,
-          error: "معرف المنتج مطلوب لحذف عنصر محدد. يمنع منعاً باتاً مسح الكتالوج كاملاً عبر DELETE."
-        });
-      }
-
-      const safeId = sanitizePathId(rawId);
-      if (!safeId || safeId === "products" || safeId === "." || safeId === ".." || safeId.includes("/")) {
-        return res.status(400).json({ success: false, error: "معرف المنتج غير صالح أمنياً." });
-      }
-
-      // 1. Fetch current product to verify existence
-      const targetRes = await firebaseFetch(buildSafeRtdbPath("products", safeId), { cache: "no-store" });
-      if (!targetRes.ok) {
-        return res.status(404).json({ success: false, error: "المنتج المطلوب حذفه غير موجود في الكتالوج." });
-      }
-      const existingProduct = await targetRes.json();
-      if (!existingProduct) {
-        return res.status(404).json({ success: false, error: "المنتج المطلوب حذفه غير موجود." });
-      }
-
-      // 2. Strict Referential Integrity Check across Orders, Sales, Inventory, and Pricelists
-      const integrity = await checkProductReferentialIntegrity(safeId);
-      const nowIso = new Date().toISOString();
-
-      // Rule: If associations exist, HARD DELETE is strictly forbidden (Referential Protection)
-      if (integrity.hasRelations) {
-        if (isForceHard) {
-          return res.status(409).json({
-            success: false,
-            error: "لا يمكن الحذف النهائي (Hard Delete) لهذا المنتج نظراً لوجود سجلات مرتبطة به في (الطلبات، المبيعات، المخزون، أو قوائم الأسعار). تم الحفاظ على البيانات لتفادي كسر التكامل المرجعي.",
-            relations: integrity
-          });
-        }
-
-        // Apply Soft Delete (حفظ المنتج وتسجيل تاريخ الحذف وحجبه من المتجر)
-        const softDeletePayload = {
-          deleted_at: nowIso,
-          active: false,
-          status: "archived",
-          updatedAt: Date.now()
-        };
-
-        const patchRes = await firebaseFetch(buildSafeRtdbPath("products", safeId), {
-          method: "PATCH",
-          cache: "no-store",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(softDeletePayload)
-        });
-
-        if (!patchRes.ok) {
-          return res.status(502).json({ success: false, error: "تعذر تحديث حالة الحذف اللطيف للمنتج على السحابة." });
-        }
-
-        await bumpSyncMetadata("product_soft_delete");
-        return res.status(200).json({
-          success: true,
-          softDeleted: true,
-          id: safeId,
-          deleted_at: nowIso,
-          message: "تم تنفيذ الحذف اللطيف (Soft Delete) بنجاح. المنتج محفوظ تاريخياً ومحاسبياً وتم استثناؤه من المتجر.",
-          relations: integrity
-        });
-      }
-
-      // 3. No Relations Found: Allow hard delete only if explicitly requested, otherwise Soft Delete
-      if (isForceHard) {
-        const delRes = await firebaseFetch(buildSafeRtdbPath("products", safeId), {
-          method: "DELETE",
-          cache: "no-store"
-        });
-
-        if (!delRes.ok) {
-          return res.status(502).json({ success: false, error: "تعذر حذف المنتج من السحابة المركزية." });
-        }
-
-        await bumpSyncMetadata("product_hard_delete");
-        return res.status(200).json({
-          success: true,
-          hardDeleted: true,
-          id: safeId,
-          message: "تم حذف المنتج نهائياً من الكتالوج (Hard Delete) لعدم وجود أي ارتباطات له."
-        });
-      }
-
-      // Standard Default Action: Soft Delete
-      const softDeletePayload = {
-        deleted_at: nowIso,
-        active: false,
-        status: "archived",
-        updatedAt: Date.now()
-      };
-
-      const patchRes = await firebaseFetch(buildSafeRtdbPath("products", safeId), {
-        method: "PATCH",
-        cache: "no-store",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(softDeletePayload)
-      });
-
-      if (!patchRes.ok) {
-        return res.status(502).json({ success: false, error: "تعذر تحديث حالة الحذف اللطيف للمنتج على السحابة." });
-      }
-
-      await bumpSyncMetadata("product_soft_delete");
-      return res.status(200).json({
-        success: true,
-        softDeleted: true,
-        id: safeId,
-        deleted_at: nowIso,
-        message: "تم تنفيذ الحذف اللطيف (Soft Delete) بنجاح. تم حفظ المنتج وأرشفته مع إخفائه من المتجر."
+      res.setHeader("Allow", "GET, HEAD, POST, PUT, PATCH, OPTIONS");
+      return res.status(405).json({
+        success: false,
+        error: "تم تعطيل خاصية حذف المنتجات في لوحة الإدارة نهائياً حفاظاً على سلامة البيانات."
       });
     }
 
@@ -1145,7 +1032,7 @@ async function productsHandler(req, res, { requestId, safeBody } = {}) {
 }
 
 export default withApiHardening(productsHandler, {
-  allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+  allowedMethods: ["GET", "POST", "PUT", "PATCH"],
   maxBodyBytes: 2 * 1024 * 1024,
   maxDepth: 6,
   maxKeys: 10000,

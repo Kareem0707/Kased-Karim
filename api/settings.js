@@ -141,7 +141,7 @@ async function settingsHandler(req, res, { requestId, safeBody } = {}) {
       }
       body = body || {};
 
-      // SUB-CASE A: CATEGORIES UPDATE
+      // SUB-CASE A: CATEGORIES UPDATE (Non-Destructive Merge: existing categories cannot be deleted)
       if (body.type === "categories" || Array.isArray(body.categories)) {
         const rawCats = Array.isArray(body.categories) ? body.categories : (Array.isArray(body) ? body : []);
         const cleanCats = rawCats.map((c, idx) => ({
@@ -151,6 +151,24 @@ async function settingsHandler(req, res, { requestId, safeBody } = {}) {
           icon: String(c.icon || "fa-gem").trim().replace(/[<>]/g, "").slice(0, 50),
           count: parseInt(c.count, 10) || 0
         })).filter(c => c.name);
+
+        // Preserve any existing cloud categories omitted from the payload so categories can never be deleted
+        try {
+          const existingRes = await firebaseFetch(buildSafeRtdbPath("categories"), { cache: "no-store" });
+          if (existingRes.ok) {
+            const existingRaw = await existingRes.json();
+            const existingList = Array.isArray(existingRaw)
+              ? existingRaw
+              : (existingRaw && typeof existingRaw === "object" ? Object.values(existingRaw) : []);
+            const incomingIds = new Set(cleanCats.map(c => c.id));
+            for (const ex of existingList) {
+              if (ex && ex.id && !incomingIds.has(ex.id)) {
+                cleanCats.push(ex);
+                incomingIds.add(ex.id);
+              }
+            }
+          }
+        } catch (e) {}
 
         assertSafeRtdbPayload(cleanCats);
         const catRes = await firebaseFetch(buildSafeRtdbPath("categories"), {

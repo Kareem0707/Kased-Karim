@@ -23,25 +23,28 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 1. PUBLIC STOREFRONT CATALOG: Read-Only for Visitors, Write for Admin
+    // 1. PUBLIC STOREFRONT CATALOG: Read-Only for Visitors, Create/Update for Admin (No Delete)
     // -------------------------------------------------------------------------
     match /products/{productId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if false;
     }
 
     match /categories/{categoryId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if false;
     }
 
     match /settings/{settingId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if false;
     }
 
     // -------------------------------------------------------------------------
-    // 2. CUSTOMER PROFILES: Self-Access Only & Anti-Privilege Escalation
+    // 2. CUSTOMER PROFILES: Self-Access Only & Anti-Privilege Escalation (No Delete)
     // -------------------------------------------------------------------------
     match /customers/{customerId} {
       allow read: if isOwner(customerId) || isAdmin();
@@ -54,19 +57,20 @@ service cloud.firestore {
         && request.resource.data.createdAt == resource.data.createdAt
         && (request.resource.data.role == 'customer' || isAdmin()))
         || isAdmin();
-      allow delete: if isAdmin();
+      allow delete: if false;
     }
 
     // -------------------------------------------------------------------------
-    // 3. ORDERS: Customer Owner Read, Admin Full Management
+    // 3. ORDERS: Customer Owner Read, Admin Create/Update Only (No Delete)
     // -------------------------------------------------------------------------
     match /orders/{orderId} {
       allow read: if isAdmin() || (isAuth() && resource.data.customerId == request.auth.uid);
-      allow write: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if false;
     }
 
     // -------------------------------------------------------------------------
-    // 4. REVIEWS: Approved-Only Public Read, Pending-Only User Create, Admin Write
+    // 4. REVIEWS: Approved-Only Public Read, Pending-Only User Create, Admin Update Only (No Delete)
     // -------------------------------------------------------------------------
     match /reviews/{reviewId} {
       allow read: if resource.data.status == 'approved' || isAdmin();
@@ -75,7 +79,8 @@ service cloud.firestore {
         && request.resource.data.status == 'pending'
         && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
         && request.resource.data.timestamp <= request.time.toMillis();
-      allow update, delete: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if false;
     }
   }
 }

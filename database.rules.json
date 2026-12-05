@@ -5,10 +5,9 @@
 
     "orders": {
       ".read": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
-      ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
       "$orderId": {
         ".read": "auth != null && auth.token.email_verified === true && (auth.token.role === 'admin' || (data.exists() && data.child('customerId').val() === auth.uid))",
-        ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
+        ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin' && newData.exists()",
         ".validate": "newData.hasChildren(['id', 'customer', 'items', 'total', 'timestamp'])",
         "id": { ".validate": "newData.isString() && newData.val() === $orderId && newData.val().length <= 64" },
         "orderNumber": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)" },
@@ -63,8 +62,8 @@
 
     "products": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
       "$productId": {
+        ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin' && newData.exists()",
         ".validate": "newData.hasChildren(['id', 'name', 'price'])",
         "id": { ".validate": "newData.isString() && newData.val() === $productId && newData.val().length <= 64" },
         "name": { ".validate": "newData.isString() && newData.val().length <= 150" },
@@ -116,7 +115,7 @@
       ".read": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
       "$customerId": {
         ".read": "auth != null && auth.token.email_verified === true && (auth.uid === $customerId || auth.token.role === 'admin')",
-        ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
+        ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin' && newData.exists()",
         ".validate": "newData.hasChildren(['id', 'name', 'createdAt'])",
         "id": { ".validate": "newData.isString() && newData.val() === $customerId && newData.val().length <= 64" },
         "name": { ".validate": "newData.isString() && newData.val().length >= 2 && newData.val().length <= 100" },
@@ -151,10 +150,9 @@
 
     "reviews": {
       ".read": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
-      ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
       "$reviewId": {
         ".read": "data.child('status').val() === 'approved' || (auth != null && auth.token.email_verified === true && auth.token.role === 'admin')",
-        ".write": "auth != null && auth.token.email_verified === true && (auth.token.role === 'admin' || (!data.exists() && newData.exists() && newData.child('status').val() === 'pending'))",
+        ".write": "auth != null && auth.token.email_verified === true && newData.exists() && (auth.token.role === 'admin' || (!data.exists() && newData.child('status').val() === 'pending'))",
         ".validate": "newData.hasChildren(['id', 'productId', 'author', 'rating', 'comment', 'status', 'timestamp'])",
         "id": { ".validate": "newData.isString() && newData.val() === $reviewId && newData.val().length <= 64" },
         "productId": { ".validate": "newData.isString() && newData.val().length <= 64" },
@@ -176,19 +174,19 @@
 
     "settings": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
+      ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin' && newData.exists()",
       ".validate": "newData.exists()"
     },
 
     "categories": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
+      ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin' && newData.exists()",
       ".validate": "newData.exists()"
     },
 
     "sync_meta": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
+      ".write": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin' && newData.exists()",
       ".validate": "newData.hasChildren(['version', 'timestamp'])"
     },
 

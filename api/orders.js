@@ -1020,42 +1020,18 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
     }
 
     // -------------------------------------------------------------------------
-    // 4. DELETE: Remove Order Record (ADMIN ONLY & Empty-ID Protected)
+    // 4. DELETE: Permanently Disabled (No Admin Deletion Policy)
     // -------------------------------------------------------------------------
     if (req.method === "DELETE") {
-      const admin = verifyAdminRequest(req);
-      if (!admin) {
-        return res.status(401).json({
-          success: false,
-          error: "غير مصرح بالوصول. يلزم صلاحيات الإدارة لحذف الطلبات."
-        });
-      }
-
-      const rawId = req.query?.id || (req.body && req.body.id);
-      if (typeof rawId !== "string" || !rawId.trim()) {
-        return res.status(400).json({ success: false, error: "معرف الطلب مطلوب ويجب أن يكون نصاً غير فارغ." });
-      }
-
-      const safeId = sanitizePathId(rawId);
-      if (!safeId || safeId.includes("..") || safeId.includes("/") || safeId.includes("\\")) {
-        return res.status(400).json({ success: false, error: "معرف الطلب غير صحيح ويحظر الحذف الجماعي لسجلات الطلبات." });
-      }
-
-      const delRes = await firebaseFetch(buildSafeRtdbPath("orders", safeId), {
-        method: "DELETE",
-        cache: "no-store"
+      res.setHeader("Allow", "GET, HEAD, POST, PATCH, PUT, OPTIONS");
+      return res.status(405).json({
+        success: false,
+        error: "تم تعطيل خاصية حذف الطلبات في لوحة الإدارة نهائياً حفاظاً على السجلات."
       });
-
-      if (!delRes.ok) {
-        return res.status(502).json({ success: false, error: "تعذر حذف الطلب من السحابة." });
-      }
-
-      await bumpSyncMetadata("order_delete");
-      return res.status(200).json({ success: true, deleted: safeId });
     }
 
     // -------------------------------------------------------------------------
-    // 5. PUT: Bulk Overwrite Orders (ADMIN ONLY with Step-Up Confirmation)
+    // 5. PUT: Bulk Non-Destructive Sync Orders (ADMIN ONLY)
     // -------------------------------------------------------------------------
     if (req.method === "PUT") {
       const admin = verifyAdminRequest(req);
@@ -1074,13 +1050,10 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
       }
 
       if (ordersList.length === 0) {
-        const confirmHeader = req.headers["x-destructive-confirm"];
-        if (confirmHeader !== "CONFIRM_EMPTY_ORDERS_DATABASE") {
-          return res.status(403).json({
-            success: false,
-            error: "عملية تفريغ كافة سجلات الطلبات تتطلب تأكيداً إدارياً إضافياً فائق الأمان (x-destructive-confirm: CONFIRM_EMPTY_ORDERS_DATABASE)."
-          });
-        }
+        return res.status(403).json({
+          success: false,
+          error: "تم تعطيل تفريغ أو حذف سجلات الطلبات نهائياً حفاظاً على سلامة البيانات."
+        });
       }
 
       const ordersMap = {};
@@ -1090,18 +1063,19 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
       });
 
       assertSafeRtdbPayload(ordersMap);
+      // Non-destructive atomic upsert (PATCH) so existing orders cannot be deleted by omission
       const putRes = await firebaseFetch(buildSafeRtdbPath("orders"), {
-        method: "PUT",
+        method: "PATCH",
         cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(ordersMap)
       });
 
       if (!putRes.ok) {
-        return res.status(502).json({ success: false, error: "تعذر استبدال سجلات الطلبات على السحابة." });
+        return res.status(502).json({ success: false, error: "تعذر مزامنة سجلات الطلبات على السحابة." });
       }
 
-      await bumpSyncMetadata("batch_orders_overwrite");
+      await bumpSyncMetadata("batch_orders_sync");
       return res.status(200).json({ success: true, count: Object.keys(ordersMap).length });
     }
 
@@ -1118,7 +1092,7 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
 }
 
 export default withApiHardening(ordersHandler, {
-  allowedMethods: ["GET", "POST", "PATCH", "PUT", "DELETE"],
+  allowedMethods: ["GET", "POST", "PATCH", "PUT"],
   maxBodyBytes: 128 * 1024,
   maxDepth: 6,
   maxKeys: 500,

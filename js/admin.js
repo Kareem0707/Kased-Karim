@@ -1421,15 +1421,6 @@ function renderAdminOrders(statusFilter = null) {
         }, [
           createSafeEl("i", { class: "fab fa-whatsapp" }),
           createSafeEl("span", { textContent: " مراسلة العميل بالطلب عبر واتساب" })
-        ]),
-        createSafeEl("button", {
-          type: "button",
-          class: "btn-secondary",
-          style: "padding: 0.5rem 0.85rem; font-size: 0.8rem; color: #EF4444;",
-          dataset: { action: "delete-order", orderId: String(order.id) }
-        }, [
-          createSafeEl("i", { class: "fas fa-trash-alt" }),
-          createSafeEl("span", { textContent: " حذف" })
         ])
       ])
     ]);
@@ -1594,11 +1585,7 @@ function changeOrderStatus(orderId, newStatus) {
 }
 
 function deleteOrder(orderId) {
-  if (!confirm("هل أنت متأكد من حذف هذا الطلب نهائياً؟")) return;
-  if (window.KK_DB) {
-    window.KK_DB.deleteOrder(orderId);
-    showToast("تم حذف الطلب بنجاح");
-  }
+  showToast("🛡️ تم تعطيل خاصية حذف الطلبات نهائياً حفاظاً على السجلات.");
 }
 
 // =============================================================================
@@ -1867,7 +1854,7 @@ function initAdminEventDelegation() {
 
       case "factory-reset": {
         e.preventDefault();
-        emergencyFactoryReset();
+        showToast("🛡️ تم تعطيل خاصية إعادة ضبط المصنع نهائياً حفاظاً على البيانات.");
         break;
       }
 
@@ -1964,16 +1951,7 @@ function initAdminEventDelegation() {
       }
 
       case "delete-order": {
-        const orderId = trigger.dataset.orderId;
-        if (!orderId) return;
-        if (confirm(`هل أنت متأكد من حذف الطلب #${orderId} نهائياً؟`)) {
-          if (window.KK_DB) {
-            window.KK_DB.deleteOrder(orderId);
-            showToast(`🗑️ تم حذف الطلب #${orderId} بنجاح`);
-            renderAdminOrders();
-            renderAdminOverview();
-          }
-        }
+        showToast("🛡️ تم تعطيل خاصية حذف الطلبات نهائياً حفاظاً على السجلات.");
         break;
       }
 
@@ -1985,9 +1963,7 @@ function initAdminEventDelegation() {
       }
 
       case "delete-product": {
-        const prodId = trigger.dataset.productId;
-        const fn = (typeof window !== "undefined" && window.deleteProduct) || (typeof deleteProduct === "function" ? deleteProduct : null);
-        if (prodId && fn) fn(prodId);
+        showToast("🛡️ تم تعطيل خاصية حذف المنتجات نهائياً حفاظاً على الكتالوج.");
         break;
       }
 
@@ -1999,9 +1975,7 @@ function initAdminEventDelegation() {
       }
 
       case "delete-category": {
-        const catId = trigger.dataset.catId;
-        const fn = (typeof window !== "undefined" && window.deleteCategoryConfirm) || (typeof deleteCategoryConfirm === "function" ? deleteCategoryConfirm : null);
-        if (catId && fn) fn(catId);
+        showToast("🛡️ تم تعطيل خاصية حذف الأقسام نهائياً حفاظاً على بيانات المعرض.");
         break;
       }
 
@@ -2056,9 +2030,7 @@ function initAdminEventDelegation() {
       }
 
       case "delete-delivery-area": {
-        const areaId = trigger.dataset.areaId;
-        const fn = (typeof window !== "undefined" && window.deleteDeliveryAreaRow) || (typeof deleteDeliveryAreaRow === "function" ? deleteDeliveryAreaRow : null);
-        if (areaId && fn) fn(areaId);
+        showToast("🛡️ تم تعطيل خاصية حذف نطاقات التوصيل. يمكنك إيقاف التغطية من حالة التغطية.");
         break;
       }
 
@@ -2072,10 +2044,7 @@ function initAdminEventDelegation() {
       }
 
       case "delete-review": {
-        const revId = trigger.dataset.reviewId;
-        if (revId && typeof deleteAdminReview === "function") {
-          deleteAdminReview(revId);
-        }
+        showToast("🛡️ تم تعطيل خاصية حذف التقييمات نهائياً. يمكنك استخدام خيار الحجب بدلاً من الحذف.");
         break;
       }
 
@@ -2245,16 +2214,6 @@ function renderAdminInventory() {
           }, [
             createSafeEl("i", { class: "fas fa-pen-to-square" }),
             document.createTextNode(" تعديل")
-          ]),
-          createSafeEl("button", {
-            type: "button",
-            class: "cart-item-remove-btn",
-            style: "color: #EF4444;",
-            dataset: { action: "delete-product", productId: String(item.id) },
-            title: "حذف المنتج من المتجر"
-          }, [
-            createSafeEl("i", { class: "fas fa-trash-alt" }),
-            document.createTextNode(" حذف")
           ])
         ])
       ])
@@ -2267,15 +2226,7 @@ function renderAdminInventory() {
   container.appendChild(frag);
 }
 async function deleteProduct(productId) {
-  if (!confirm("هل أنت متأكد من حذف هذه القطعة من المتجر والكتالوج نهائياً ومزامنة الحذف على جميع الأجهزة؟")) return;
-  if (window.KK_DB) {
-    showToast("⏳ جاري حذف القطعة ومزامنة المتجر سحابياً...");
-    await window.KK_DB.deleteProduct(productId);
-    showToast("✅ تم حذف القطعة وتحديث وحدات المعرض بنجاح!");
-    renderAdminOverview();
-    renderAdminInventory();
-    renderAdminBackupView();
-  }
+  showToast("🛡️ تم تعطيل خاصية حذف المنتجات نهائياً حفاظاً على الكتالوج.");
 }
 
 // ----------------------------------------------------------------------------
@@ -4030,15 +3981,6 @@ function renderAdminCategories() {
           }, [
             createSafeEl("i", { class: "fas fa-pen-to-square" }),
             document.createTextNode(" تعديل")
-          ]),
-          createSafeEl("button", {
-            type: "button",
-            class: "action-btn-sm btn-danger",
-            dataset: { action: "delete-category", catId: String(main.id) },
-            title: "حذف القسم وجميع أقسامه الفرعية"
-          }, [
-            createSafeEl("i", { class: "fas fa-trash-alt" }),
-            document.createTextNode(" حذف")
           ])
         ])
       ])
@@ -4076,15 +4018,6 @@ function renderAdminCategories() {
             }, [
               createSafeEl("i", { class: "fas fa-pen-to-square" }),
               document.createTextNode(" تعديل")
-            ]),
-            createSafeEl("button", {
-              type: "button",
-              class: "action-btn-sm btn-danger",
-              dataset: { action: "delete-category", catId: String(sub.id) },
-              title: "حذف القسم الفرعي"
-            }, [
-              createSafeEl("i", { class: "fas fa-trash-alt" }),
-              document.createTextNode(" حذف")
             ])
           ])
         ])
@@ -4149,30 +4082,7 @@ async function editCategoryPrompt(catId) {
 }
 
 async function deleteCategoryConfirm(catId) {
-  if (!window.KK_DB) return;
-  const categories = window.KK_DB.getCategories();
-  const cat = categories.find(c => c.id === catId);
-  if (!cat) return;
-
-  const products = window.KK_DB.getProducts();
-  const relatedCount = products.filter(p => p.category === catId).length;
-
-  let msg = `هل أنت متأكد من حذف قسم "${cat.name}"؟`;
-  if (relatedCount > 0) {
-    msg += `\n\nتنبيه: يوجد ${relatedCount} منتج مرتبط بهذا القسم حالياً.\n(سيتم حفظ نقطة استرجاع تلقائية في حال أردت التراجع).`;
-  }
-
-  if (!confirm(msg)) return;
-
-  showToast("⏳ جاري حذف القسم وتحديث السحابة...");
-  const res = await window.KK_DB.deleteCategory(catId);
-  if (res.success) {
-    showToast(`🗑️ تم حذف قسم "${cat.name}" بنجاح (تم حفظ نقطة استرجاع تلقائية ومزامنة الأجهزة)`);
-    renderAdminCategories();
-    populateAdminCategorySelect();
-  } else {
-    showToast(`⚠️ ${res.error || "فشل الحذف"}`);
-  }
+  showToast("🛡️ تم تعطيل خاصية حذف الأقسام نهائياً حفاظاً على بيانات المعرض.");
 }
 
 // ============================================================================
@@ -4416,7 +4326,7 @@ function renderAdminBackupView() {
         colspan: "5",
         style: "text-align: center; padding: 2.5rem; color: var(--text-muted);",
         textContent: allPoints.length === 0
-          ? "لا توجد نقاط استرجاع محفوظة حالياً. يتم إنشاء النقاط تلقائياً عند حذف العناصر أو عبر زر 'حفظ نقطة استرجاع'."
+          ? "لا توجد نقاط استرجاع محفوظة حالياً. يتم إنشاء النقاط تلقائياً قبل التعديلات المهمة أو عبر زر 'حفظ نقطة استرجاع'."
           : "لم يتم العثور على أي نقاط استرجاع تطابق التاريخ أو الفلتر المحدد. جرب اختيار تاريخ آخر أو اضغط 'إعادة تعيين الفلتر'."
       })
     ]);
@@ -4604,35 +4514,7 @@ async function applyFileRestore(e) {
 }
 
 async function emergencyFactoryReset() {
-  if (!window.KK_DB) return;
-  const firstConfirm = confirm("تنبيه خطير جداً:\nهل أنت متأكد من رغبتك في إعادة ضبط المصنع ومزامنتها على جميع الأجهزة؟\nسيتم استرجاع الكتالوج الأصلي والطلبات الافتراضية مع حفظ نقطة استرجاع أمان تلقائية.");
-  if (!firstConfirm) return;
-
-  const pin = prompt("لإتمام إعادة ضبط المصنع، يرجى كتابة كلمة 'تأكيد':");
-  if (pin !== "تأكيد" && pin !== "confirm") {
-    showToast("⚠️ تم إلغاء العملية");
-    return;
-  }
-
-  showToast("⏳ جاري استعادة ضبط المصنع ومزامنة التغييرات سحابياً...");
-
-  try {
-    const res = await window.KK_DB.restoreFactoryDefaults();
-    if (res.success) {
-      showToast("🔄 تم استعادة ضبط المصنع ومزامنتها بنجاح على كافة الأجهزة");
-      renderAdminOverview();
-      renderAdminOrders();
-      renderAdminInventory();
-      renderAdminCategories();
-      loadAdminSettingsValues();
-      renderAdminBackupView();
-      try {
-        localStorage.setItem("kk_sync_ping", Date.now().toString());
-      } catch (e) {}
-    }
-  } catch (err) {
-    showToast(`⚠️ خطأ: ${err.message}`);
-  }
+  showToast("🛡️ تم تعطيل خاصية إعادة ضبط المصنع نهائياً حفاظاً على البيانات.");
 }
 
 async function triggerFullCloudSync() {
@@ -4736,15 +4618,6 @@ function renderAdminDeliveryAreas() {
           createSafeEl("span", { class: "del-zone-badge" }, [
             createSafeEl("i", { class: "fas fa-map-marker-alt" }),
             document.createTextNode(` نطاق توصيل #${index + 1}`)
-          ]),
-          createSafeEl("button", {
-            type: "button",
-            class: "del-delete-btn-mobile",
-            dataset: { action: "delete-delivery-area", areaId: String(area.id) },
-            title: "حذف نطاق التوصيل"
-          }, [
-            createSafeEl("i", { class: "fas fa-trash-alt" }),
-            createSafeEl("span", { textContent: " حذف النطاق" })
           ])
         ]),
         createSafeEl("label", { class: "del-field-label", textContent: "المناطق والمدن المشمولة (مفصولة بفواصل):" }),
@@ -4775,16 +4648,6 @@ function renderAdminDeliveryAreas() {
           activeCheckbox,
           statusSpan
         ])
-      ]),
-      createSafeEl("td", { class: "del-col-actions" }, [
-        createSafeEl("button", {
-          type: "button",
-          class: "btn-secondary del-delete-btn-desktop",
-          dataset: { action: "delete-delivery-area", areaId: String(area.id) },
-          title: "حذف نطاق التوصيل"
-        }, [
-          createSafeEl("i", { class: "fas fa-trash-alt" })
-        ])
       ])
     ]);
 
@@ -4813,12 +4676,7 @@ function addNewDeliveryAreaRow() {
 window.addNewDeliveryAreaRow = addNewDeliveryAreaRow;
 
 function deleteDeliveryAreaRow(id) {
-  if (!confirm("هل أنت متأكد من حذف نطاق التوصيل هذا؟")) return;
-  let currentAreas = window.KK_DB.getDeliveryAreas();
-  currentAreas = currentAreas.filter(a => a.id !== id);
-  window.KK_DB.updateDeliveryAreas(currentAreas);
-  renderAdminDeliveryAreas();
-  showToast("تم حذف نطاق التوصيل بنجاح");
+  showToast("🛡️ تم تعطيل خاصية حذف نطاقات التوصيل. يمكنك إيقاف التغطية من حالة التغطية.");
 }
 window.deleteDeliveryAreaRow = deleteDeliveryAreaRow;
 
@@ -4976,15 +4834,7 @@ async function renderAdminReviews(statusFilter = null) {
           }, [
             createSafeEl("i", { class: "fas fa-eye-slash" }),
             createSafeEl("span", { textContent: " حجب" })
-          ]) : null,
-          createSafeEl("button", {
-            type: "button",
-            class: "btn-secondary",
-            style: "font-size: 0.75rem; padding: 0.35rem 0.65rem; color: #DC2626;",
-            dataset: { action: "delete-review", reviewId: String(rev.id) }
-          }, [
-            createSafeEl("i", { class: "fas fa-trash-alt" })
-          ])
+          ]) : null
         ])
       ]);
       frag.appendChild(card);
@@ -5015,15 +4865,7 @@ async function moderateReviewAction(reviewId, newStatus) {
 window.moderateReviewAction = moderateReviewAction;
 
 async function deleteAdminReview(reviewId) {
-  if (!confirm("هل أنت متأكد من حذف هذا التقييم نهائياً؟")) return;
-  if (!window.KK_DB) return;
-  try {
-    await window.KK_DB.deleteReview(reviewId);
-    showToast("🗑️ تم حذف التقييم");
-    renderAdminReviews();
-  } catch (err) {
-    showToast(`❌ ${err.message}`);
-  }
+  showToast("🛡️ تم تعطيل خاصية حذف التقييمات نهائياً. يمكنك استخدام خيار الحجب بدلاً من الحذف.");
 }
 window.deleteAdminReview = deleteAdminReview;
 

@@ -194,7 +194,7 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
 
         const tasks = [];
 
-        // 1. Overwrite Products in Firebase RTDB
+        // 1. Non-Destructive Restore/Upsert Products in Firebase RTDB (PATCH prevents deleting newer records)
         if (products.length > 0) {
           const prodMap = {};
           products.forEach(p => {
@@ -204,7 +204,7 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
           assertSafeRtdbPayload(prodMap);
           tasks.push(
             firebaseFetch(buildSafeRtdbPath("products"), {
-              method: "PUT",
+              method: "PATCH",
               cache: "no-store",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(prodMap)
@@ -212,7 +212,7 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
           );
         }
 
-        // 2. Overwrite Orders in Firebase RTDB
+        // 2. Non-Destructive Restore/Upsert Orders in Firebase RTDB
         if (orders.length > 0) {
           const ordMap = {};
           orders.forEach(o => {
@@ -222,7 +222,7 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
           assertSafeRtdbPayload(ordMap);
           tasks.push(
             firebaseFetch(buildSafeRtdbPath("orders"), {
-              method: "PUT",
+              method: "PATCH",
               cache: "no-store",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(ordMap)
@@ -230,15 +230,30 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
           );
         }
 
-        // 3. Overwrite Categories in Firebase RTDB
+        // 3. Non-Destructive Merge Categories in Firebase RTDB (preserves existing categories)
         if (categories.length > 0) {
-          assertSafeRtdbPayload(categories);
+          let mergedCategories = [...categories];
+          try {
+            const existingCatRes = await firebaseFetch(buildSafeRtdbPath("categories"), { cache: "no-store" });
+            if (existingCatRes.ok) {
+              const existingRaw = await existingCatRes.json();
+              const existingList = Array.isArray(existingRaw) ? existingRaw : (existingRaw && typeof existingRaw === "object" ? Object.values(existingRaw) : []);
+              const incomingIds = new Set(mergedCategories.map(c => c && c.id).filter(Boolean));
+              for (const ex of existingList) {
+                if (ex && ex.id && !incomingIds.has(ex.id)) {
+                  mergedCategories.push(ex);
+                  incomingIds.add(ex.id);
+                }
+              }
+            }
+          } catch (e) {}
+          assertSafeRtdbPayload(mergedCategories);
           tasks.push(
             firebaseFetch(buildSafeRtdbPath("categories"), {
               method: "PUT",
               cache: "no-store",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(categories)
+              body: JSON.stringify(mergedCategories)
             })
           );
         }
@@ -257,7 +272,7 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
           );
         }
 
-        // 5. Overwrite Reviews in Firebase RTDB (if provided)
+        // 5. Non-Destructive Restore/Upsert Reviews in Firebase RTDB (if provided)
         if (reviews.length > 0) {
           const revMap = {};
           reviews.forEach(r => {
@@ -267,7 +282,7 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
           assertSafeRtdbPayload(revMap);
           tasks.push(
             firebaseFetch(buildSafeRtdbPath("reviews"), {
-              method: "PUT",
+              method: "PATCH",
               cache: "no-store",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(revMap)
@@ -390,7 +405,7 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
 }
 
 export default withApiHardening(backupHandler, {
-  allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+  allowedMethods: ["GET", "POST"],
   maxBodyBytes: 2 * 1024 * 1024,
   maxDepth: 10,
   maxKeys: 10000,
