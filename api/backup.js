@@ -390,7 +390,7 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
 }
 
 export default withApiHardening(backupHandler, {
-  allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+  allowedMethods: ["GET", "POST", "PUT", "PATCH"],
   maxBodyBytes: 2 * 1024 * 1024,
   maxDepth: 10,
   maxKeys: 10000,
