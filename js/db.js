@@ -782,8 +782,12 @@ class KasedKarimDB {
   }
 
   async deleteProductFromCloud(productId) {
-    console.info("[KK_DB] Product deletion is permanently disabled.");
-    return false;
+    if (!productId) return;
+    try {
+      await safeApiFetch(`/api/products?id=${encodeURIComponent(String(productId))}`, {
+        method: "DELETE"
+      });
+    } catch (e) {}
   }
 
   async syncAllLocalProductsToCloud() {
@@ -942,8 +946,38 @@ class KasedKarimDB {
   }
 
   async deleteProduct(productId) {
-    console.info("[KK_DB] Product deletion is permanently disabled.");
-    return false;
+    if (!productId) return false;
+
+    // 1. Tombstone tracking
+    try {
+      const rawDeleted = localStorage.getItem("kk_deleted_product_ids_v1");
+      const deletedIds = rawDeleted ? JSON.parse(rawDeleted) : [];
+      if (!deletedIds.includes(productId)) {
+        deletedIds.push(productId);
+        localStorage.setItem("kk_deleted_product_ids_v1", JSON.stringify(deletedIds));
+      }
+    } catch (e) {}
+
+    // 2. Filter local products
+    let products = this.getProducts();
+    const target = products.find(p => p && p.id === productId);
+    if (target) {
+      this.saveWebRestorePoint(`قبل حذف المنتج: ${target.name}`);
+    }
+    products = products.filter(p => p && p.id !== productId);
+    try {
+      localStorage.setItem(DB_KEYS.PRODUCTS, JSON.stringify(products));
+    } catch (e) {}
+
+    // 3. Cloud deletion & overwrite
+    await this.deleteProductFromCloud(productId);
+    await this.syncAllLocalProductsToCloud();
+
+    this.recalculateAllProductSales();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("kk_products_updated", { detail: { deletedId: productId } }));
+    }
+    return true;
   }
 
   // --------------------------------------------------------------------------
@@ -1197,13 +1231,31 @@ class KasedKarimDB {
   }
 
   deleteOrder(orderId) {
-    console.info("[KK_DB] Order deletion is permanently disabled.");
-    return false;
+    if (!orderId) return false;
+    const target = this.#inMemoryOrders.find(o => o && o.id === orderId);
+    if (target) {
+      this.saveWebRestorePoint(`قبل حذف طلب: #${orderId} (${(target.customer && target.customer.name) || ""})`);
+    }
+
+    this.#inMemoryOrders = this.#inMemoryOrders.filter(o => o && o.id !== orderId);
+    this.#knownOrderIds.delete(orderId);
+
+    this.deleteOrderFromCloud(orderId);
+    this.recalculateAllProductSales();
+
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("kk_orders_updated"));
+    }
+    return true;
   }
 
   async deleteOrderFromCloud(orderId) {
-    console.info("[KK_DB] Order deletion is permanently disabled.");
-    return false;
+    if (!orderId) return;
+    try {
+      await safeApiFetch(`/api/orders?id=${encodeURIComponent(String(orderId))}`, {
+        method: "DELETE"
+      });
+    } catch (e) {}
   }
 
   getUnreadOrdersCount() {
@@ -1429,8 +1481,28 @@ class KasedKarimDB {
   }
 
   async deleteCategory(id) {
-    console.info("[KK_DB] Category deletion is permanently disabled.");
-    return { success: false, error: "تم تعطيل خاصية حذف الأقسام في لوحة الإدارة نهائياً حفاظاً على سلامة البيانات." };
+    if (!id || id === "all") return { success: false, error: "لا يمكن حذف قسم الكل المعروض" };
+    let categories = this.getCategories();
+    const deletedCat = categories.find(c => c && c.id === id);
+    if (!deletedCat) return { success: false, error: "القسم غير موجود" };
+
+    this.saveWebRestorePoint(`قبل حذف قسم: ${deletedCat.name}`);
+
+    categories = categories.filter(c => c && c.id !== id && c.parentId !== id);
+    try {
+      localStorage.setItem(DB_KEYS.CATEGORIES, JSON.stringify(categories));
+    } catch (e) {}
+
+    if (typeof window !== "undefined") {
+      window.CATEGORIES = categories;
+    }
+
+    await this.sendCategoriesToCloud(categories);
+
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("kk_categories_updated", { detail: { action: "delete", id } }));
+    }
+    return { success: true };
   }
 
   async syncCategoriesFromCloud() {
@@ -1851,7 +1923,7 @@ class KasedKarimDB {
         if (Array.isArray(backupData.products) && backupData.products.length > 0) {
           batchTasks.push(this.syncAllLocalProductsToCloud());
         }
-        if (Array.isArray(backupData.orders) && backupData.orders.length > 0) {
+        if (Array.isArray(backupData.orders)) {
           batchTasks.push(
             safeApiFetch("/api/orders", {
               method: "PUT",
@@ -1896,8 +1968,19 @@ class KasedKarimDB {
   }
 
   async restoreFactoryDefaults() {
-    console.info("[KK_DB] Factory reset is permanently disabled.");
-    return { success: false, error: "تم تعطيل خاصية إعادة ضبط المصنع نهائياً حفاظاً على سلامة البيانات." };
+    this.saveWebRestorePoint("قبل استعادة ضبط المصنع");
+
+    const defaultProducts = [...(typeof INITIAL_PRODUCTS !== "undefined" ? INITIAL_PRODUCTS : [])];
+    const defaultOrders = [];
+    const defaultCategories = typeof INITIAL_CATEGORIES !== "undefined" ? [...INITIAL_CATEGORIES] : [...this.getCategories()];
+    const defaultSettings = typeof INITIAL_SHOWROOM_INFO !== "undefined" ? { ...INITIAL_SHOWROOM_INFO } : { ...this.getSettings() };
+
+    return await this.restoreFromData({
+      products: defaultProducts,
+      orders: defaultOrders,
+      categories: defaultCategories,
+      settings: defaultSettings
+    }, true);
   }
 
   // --------------------------------------------------------------------------
@@ -2189,8 +2272,19 @@ class KasedKarimDB {
   }
 
   async deleteReview(reviewId) {
-    console.info("[KK_DB] Review deletion is permanently disabled.");
-    throw new Error("تم تعطيل خاصية حذف التقييمات نهائياً. يمكنك استخدام خيار الحجب بدلاً من الحذف.");
+    const res = await safeApiFetch(`/api/reviews?id=${encodeURIComponent(String(reviewId))}`, {
+      method: "DELETE"
+    });
+
+    if (!res.ok || !res.data || !res.data.success) {
+      throw new Error((res.data && res.data.error) || "تعذر حذف التقييم");
+    }
+
+    this.logActivity("review_deleted", `حذف التقييم #${reviewId}`);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("kk_reviews_updated"));
+    }
+    return true;
   }
 
   // --------------------------------------------------------------------------
@@ -2226,19 +2320,8 @@ class KasedKarimDB {
   }
 
   updateDeliveryAreas(areas) {
-    if (!Array.isArray(areas)) return;
-    // Non-destructive guard: preserve any existing delivery areas if omitted so zones cannot be deleted
-    const existingAreas = this.getDeliveryAreas();
-    const incomingIds = new Set(areas.map(a => a && a.id).filter(Boolean));
-    const mergedAreas = [...areas];
-    existingAreas.forEach(ex => {
-      if (ex && ex.id && !incomingIds.has(ex.id)) {
-        mergedAreas.push(ex);
-        incomingIds.add(ex.id);
-      }
-    });
     try {
-      localStorage.setItem(DB_KEYS.DELIVERY_AREAS, JSON.stringify(mergedAreas));
+      localStorage.setItem(DB_KEYS.DELIVERY_AREAS, JSON.stringify(areas));
     } catch (e) {}
     this.logActivity("delivery_areas_updated", "تحديث مناطق وأسعار التوصيل");
     if (typeof window !== "undefined") {

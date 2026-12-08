@@ -322,13 +322,46 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
     }
 
     // -------------------------------------------------------------------------
-    // 4. DELETE: Permanently Disabled (No Admin Deletion Policy)
+    // 4. DELETE: Remove Review (ADMIN ONLY & Empty-ID Protected) (Axis 1 & Axis 5)
     // -------------------------------------------------------------------------
     if (req.method === "DELETE") {
-      res.setHeader("Allow", "GET, HEAD, POST, PATCH, OPTIONS");
-      return res.status(405).json({
-        success: false,
-        error: "تم تعطيل خاصية حذف التقييمات في لوحة الإدارة نهائياً. يمكنك استخدام خيار الحجب بدلاً من الحذف."
+      const admin = verifyAdminRequest(req);
+      if (!admin) {
+        return res.status(401).json({
+          success: false,
+          error: "غير مصرح بالوصول. يلزم صلاحيات الإدارة لحذف التقييمات."
+        });
+      }
+
+      const rawId = req.query?.id || (req.body && req.body.id);
+      if (typeof rawId !== "string" || !rawId.trim()) {
+        return res.status(400).json({
+          success: false,
+          error: "معرف التقييم مطلوب ويجب أن يكون نصاً غير فارغ."
+        });
+      }
+
+      const safeId = sanitizePathId(rawId);
+      // Strict Empty-ID Wipe Prevention (Axis 5)
+      if (!safeId || safeId.includes("..") || safeId.includes("/") || safeId.includes("\\")) {
+        return res.status(400).json({
+          success: false,
+          error: "معرف التقييم غير صحيح ويحظر الحذف الجماعي لعقدة التقييمات."
+        });
+      }
+
+      const delRes = await firebaseFetch(buildSafeRtdbPath("reviews", safeId), {
+        method: "DELETE",
+        cache: "no-store"
+      });
+
+      if (!delRes.ok) {
+        return res.status(502).json({ success: false, error: "تعذر حذف التقييم من السحابة." });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: "تم حذف التقييم بنجاح."
       });
     }
 
@@ -347,7 +380,7 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
 }
 
 export default withApiHardening(reviewsHandler, {
-  allowedMethods: ["GET", "POST", "PATCH"],
+  allowedMethods: ["GET", "POST", "PATCH", "DELETE"],
   maxBodyBytes: 16 * 1024,
   maxDepth: 4,
   maxKeys: 30,

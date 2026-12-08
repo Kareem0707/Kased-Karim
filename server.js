@@ -734,15 +734,9 @@ const server = http.createServer(async (req, res) => {
     // API CORS & PREFLIGHT GUARD (Axis 4 / Unit 13)
     // -------------------------------------------------------------------------
     if (pathname.startsWith("/api/")) {
-      const handled = setSecurityHeaders(req, res, {
-        allowedMethods: ["GET", "HEAD", "POST", "PUT", "PATCH", "OPTIONS"]
-      });
+      const handled = setSecurityHeaders(req, res);
       if (handled || method === "OPTIONS") {
         return;
-      }
-      if (method === "DELETE") {
-        res.setHeader("Allow", "GET, HEAD, POST, PUT, PATCH, OPTIONS");
-        return sendError(res, 405, "تم تعطيل خاصية الحذف في لوحة الإدارة نهائياً حفاظاً على سلامة البيانات.");
       }
     }
 
@@ -1191,10 +1185,69 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 201, { success: true, message: "تم إنشاء المنتج بنجاح في قاعدة البيانات العلائقية.", id });
     }
 
-    // 4. DELETE: Permanently Disabled (No Admin Deletion Policy)
+    // 4. DELETE: Safe Deletion Engine (ADMIN ONLY)
     if (method === "DELETE") {
-      res.setHeader("Allow", "GET, HEAD, POST, PATCH, OPTIONS");
-      return sendError(res, 405, "تم تعطيل خاصية حذف المنتجات في لوحة الإدارة نهائياً حفاظاً على سلامة البيانات.");
+      const rawId = parsedUrl.searchParams.get("id");
+      const isForceHard = parsedUrl.searchParams.get("force_hard") === "1";
+
+      if (!rawId) {
+        return sendError(res, 400, "معرف المنتج مطلوب لإجراء الحذف.");
+      }
+
+      const existing = db.prepare("SELECT * FROM products WHERE id = ?").get(rawId);
+      if (!existing) {
+        return sendError(res, 404, "المنتج غير موجود.");
+      }
+
+      // Referential Integrity Check across Orders, Sales, Inventory, and Pricelists
+      const relations = checkProductRelations(rawId);
+      const nowIso = new Date().toISOString();
+
+      if (relations.hasRelations) {
+        if (isForceHard) {
+          return sendJson(res, 409, {
+            success: false,
+            error: "لا يمكن الحذف النهائي (Hard Delete) لهذا المنتج لوجود سجلات مرتبطة به في (الطلبات، المبيعات، المخزون، أو قوائم الأسعار). تم الحفاظ على تكامل البيانات المحاسبية.",
+            relations
+          });
+        }
+
+        // Apply Soft Delete
+        db.prepare("UPDATE products SET deleted_at = ?, active = 0, status = 'archived', updated_at = ? WHERE id = ?")
+          .run(nowIso, nowIso, rawId);
+
+        return sendJson(res, 200, {
+          success: true,
+          softDeleted: true,
+          id: rawId,
+          deleted_at: nowIso,
+          message: "تم تنفيذ الحذف اللطيف (Soft Delete) بنجاح. المنتج محفوظ تاريخياً ومحاسبياً وتم استثناؤه من المتجر.",
+          relations
+        });
+      }
+
+      if (isForceHard) {
+        db.prepare("DELETE FROM inventory WHERE product_id = ?").run(rawId);
+        db.prepare("DELETE FROM products WHERE id = ?").run(rawId);
+
+        return sendJson(res, 200, {
+          success: true,
+          hardDeleted: true,
+          id: rawId,
+          message: "تم حذف المنتج نهائياً من قاعدة البيانات (Hard Delete) لعدم وجود أي ارتباطات له."
+        });
+      }
+
+      db.prepare("UPDATE products SET deleted_at = ?, active = 0, status = 'archived', updated_at = ? WHERE id = ?")
+        .run(nowIso, nowIso, rawId);
+
+      return sendJson(res, 200, {
+        success: true,
+        softDeleted: true,
+        id: rawId,
+        deleted_at: nowIso,
+        message: "تم تنفيذ الحذف اللطيف (Soft Delete) بنجاح. تم حفظ المنتج وأرشفته مع إخفائه من المتجر."
+      });
     }
   }
 
@@ -1585,8 +1638,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (method === "DELETE") {
-      res.setHeader("Allow", "GET, HEAD, POST, PATCH, OPTIONS");
-      return sendError(res, 405, "تم تعطيل خاصية حذف الطلبات في لوحة الإدارة نهائياً حفاظاً على السجلات.");
+      const rawId = parsedUrl.searchParams.get("id");
+      if (!rawId) return sendError(res, 400, "معرف الطلب مطلوب للحذف.");
+      db.prepare("DELETE FROM orders WHERE id = ?").run(rawId);
+      return sendJson(res, 200, { success: true, message: "تم حذف الطلب بنجاح." });
     }
   }
 

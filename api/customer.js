@@ -1256,7 +1256,7 @@ async function customerHandler(req, res, { requestId, safeBody } = {}) {
 }
 
 export default withApiHardening(customerHandler, {
-  allowedMethods: ["GET", "POST", "PATCH", "PUT"],
+  allowedMethods: ["GET", "POST", "PATCH", "PUT", "DELETE"],
   maxBodyBytes: 16 * 1024,
   maxDepth: 6,
   maxKeys: 50,

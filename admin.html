@@ -928,7 +928,7 @@
                 <i class="fas fa-layer-group" style="color: var(--accent);"></i>
                 <span>الأقسام والأقسام الفرعية المفعلة بالمعرض (<span id="adminCategoriesTotalCount">0</span> قسم)</span>
               </div>
-              <span style="font-size: 0.8rem; color: var(--text-muted);">يمكنك إضافة الأقسام أو تعديل أسمائها</span>
+              <span style="font-size: 0.8rem; color: var(--text-muted);">يمكنك تعديل أسماء الأقسام، نقلها، أو حذفها</span>
             </div>
 
             <div style="overflow-x: auto;">
@@ -1202,7 +1202,7 @@
                   <span>نقاط الاسترجاع السريعة (Web Restore Points)</span>
                 </div>
                 <p style="font-size: 0.82rem; color: var(--text-muted); margin: 0.35rem 0 0;">
-                  يقوم النظام تلقائياً بإنشاء نقطة استرجاع قبل التعديلات المهمة بالإضافة لنقطة يومية تلقائية. عند استرجاع أي نقطة، يتم تطبيقها ومزامنتها سحابياً وفورياً مع كافة الأجهزة وهواتف العملاء بدقة شاملة.
+                  يقوم النظام تلقائياً بإنشاء نقطة استرجاع قبل أي عملية حذف (لمنتج، لطلب، أو لقسم) بالإضافة لنقطة يومية تلقائية. عند استرجاع أي نقطة، يتم تطبيقها ومزامنتها سحابياً وفورياً مع كافة الأجهزة وهواتف العملاء بدقة شاملة.
                 </p>
               </div>
 
@@ -1321,6 +1321,23 @@
             </div>
           </div>
 
+          
+          <div style="background: #FFFBEB; border: 1px solid #FDE68A; border-radius: var(--radius-md); padding: 1.5rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem;">
+            <div>
+              <div style="font-weight: 800; color: #92400E; font-size: 0.95rem;">
+                <i class="fas fa-triangle-exclamation" style="margin-left: 0.4rem;"></i>
+                إعادة ضبط المصنع الافتراضي (Factory Reset)
+              </div>
+              <div style="font-size: 0.82rem; color: #78350F; margin-top: 0.25rem;">
+                في حال حدوث أي خطأ جسيم، يمكنك إعادة الموقع لحالته الأصلية الافتراضية مع حفظ نقطة أمان تلقائية أولاً.
+              </div>
+            </div>
+
+            <button type="button" class="btn-secondary" style="background: #FFFFFF; border-color: #F59E0B; color: #B45309; font-weight: 700; font-size: 0.85rem; padding: 0.55rem 1.15rem;" data-action="factory-reset">
+              <i class="fas fa-rotate-left"></i>
+              <span>استعادة ضبط المصنع</span>
+            </button>
+          </div>
 
         </div>
       </section>
@@ -1412,6 +1429,7 @@
                   <th style="width: 125px;">رسوم الشحن (ج.م)</th>
                   <th style="width: 140px;">مدة التوصيل التقديرية</th>
                   <th style="width: 110px;">حالة التغطية</th>
+                  <th style="width: 60px; text-align: center;">إجراء</th>
                 </tr>
               </thead>
               <tbody id="adminDeliveryAreasTableBody"></tbody>
