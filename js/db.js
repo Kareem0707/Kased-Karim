@@ -936,7 +936,6 @@ class KasedKarimDB {
     } catch (e) {}
 
     await this.sendProductToCloud(updatedProduct);
-    await this.syncAllLocalProductsToCloud();
 
     this.recalculateAllProductSales();
     if (typeof window !== "undefined") {
@@ -947,35 +946,35 @@ class KasedKarimDB {
 
   async deleteProduct(productId) {
     if (!productId) return false;
+    const targetIdStr = String(productId);
 
-    // 1. Tombstone tracking
+    // 1. Capture current catalog and save Safety Restore Point BEFORE any mutation or tombstone!
+    let products = this.getProducts();
+    const target = products.find(p => p && String(p.id) === targetIdStr);
+    this.saveWebRestorePoint(`قبل حذف المنتج: ${(target && target.name) ? target.name : targetIdStr}`);
+
+    // 2. Tombstone tracking
     try {
       const rawDeleted = localStorage.getItem("kk_deleted_product_ids_v1");
       const deletedIds = rawDeleted ? JSON.parse(rawDeleted) : [];
-      if (!deletedIds.includes(productId)) {
-        deletedIds.push(productId);
+      if (!deletedIds.includes(targetIdStr)) {
+        deletedIds.push(targetIdStr);
         localStorage.setItem("kk_deleted_product_ids_v1", JSON.stringify(deletedIds));
       }
     } catch (e) {}
 
-    // 2. Filter local products
-    let products = this.getProducts();
-    const target = products.find(p => p && p.id === productId);
-    if (target) {
-      this.saveWebRestorePoint(`قبل حذف المنتج: ${target.name}`);
-    }
-    products = products.filter(p => p && p.id !== productId);
+    // 3. Filter local products
+    products = products.filter(p => p && String(p.id) !== targetIdStr);
     try {
       localStorage.setItem(DB_KEYS.PRODUCTS, JSON.stringify(products));
     } catch (e) {}
 
-    // 3. Cloud deletion & overwrite
-    await this.deleteProductFromCloud(productId);
-    await this.syncAllLocalProductsToCloud();
+    // 4. Cloud Soft Delete ONLY (do NOT bulk overwrite with PUT, which would erase soft-deleted records!)
+    await this.deleteProductFromCloud(targetIdStr);
 
     this.recalculateAllProductSales();
     if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("kk_products_updated", { detail: { deletedId: productId } }));
+      window.dispatchEvent(new CustomEvent("kk_products_updated", { detail: { deletedId: targetIdStr } }));
     }
     return true;
   }
@@ -1750,13 +1749,19 @@ class KasedKarimDB {
     let points = this.getWebRestorePoints();
 
     // Sanitize any gigantic base64 product images to protect localStorage quota
+    const cleanBase64 = (val) => (typeof val === "string" && val.startsWith("data:") && val.length > 5000)
+      ? "assets/images/hero-white-palace.jpg"
+      : (val || "");
+
     const safeProducts = (backupData.products || []).map(p => {
       if (!p) return p;
-      let cleanImg = p.image || "";
-      if (typeof cleanImg === "string" && cleanImg.startsWith("data:") && cleanImg.length > 5000) {
-        cleanImg = "assets/images/hero-white-palace.jpg";
-      }
-      return { ...p, image: cleanImg };
+      const cleanImages = Array.isArray(p.images) ? p.images.map(cleanBase64) : p.images;
+      return {
+        ...p,
+        image: cleanBase64(p.image),
+        secondaryImage: cleanBase64(p.secondaryImage),
+        ...(cleanImages !== undefined ? { images: cleanImages } : {})
+      };
     });
 
     const safeBackupData = {

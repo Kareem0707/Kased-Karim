@@ -5,6 +5,7 @@ import {
   setSecurityHeaders,
   verifyAdminRequest,
   firebaseFetch,
+  buildSafeRtdbPath,
   redactSecretUrl,
   withApiHardening,
   safeLogError
@@ -77,14 +78,48 @@ async function dbHealthHandler(req, res, { requestId } = {}) {
   }
 
   // VERIFIED ADMIN RESPONSE: Rich Diagnostic Details without Leaking Secrets (ASVS 7.1.2)
+  let activeProductsCount = 0;
+  let softDeletedProductsCount = 0;
+
+  if (isConnected) {
+    try {
+      const prodRes = await firebaseFetch(buildSafeRtdbPath("products"), {
+        method: "GET",
+        cache: "no-store",
+        timeoutMs: 4000
+      });
+      if (prodRes.ok) {
+        const rawProducts = await prodRes.json();
+        const items = Array.isArray(rawProducts)
+          ? rawProducts
+          : (rawProducts && typeof rawProducts === "object" ? Object.values(rawProducts) : []);
+        for (const item of items) {
+          if (!item || typeof item !== "object") continue;
+          if (item.deleted_at) {
+            softDeletedProductsCount++;
+          } else {
+            activeProductsCount++;
+          }
+        }
+      }
+    } catch (e) {
+      // Non-fatal: keep counts at 0 if products node is unreachable
+    }
+  }
+
   const adminPayload = {
     ok: isConnected,
     authenticated: true,
     timestamp: now,
     latencyMs: durationMs,
+    engine: "Firebase RTDB Cloud (Soft Delete Active)",
     database: {
       connected: isConnected,
       status: isConnected ? "healthy" : "unreachable"
+    },
+    stats: {
+      products_active: activeProductsCount,
+      products_soft_deleted: softDeletedProductsCount
     }
   };
 

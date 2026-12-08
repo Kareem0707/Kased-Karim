@@ -1630,7 +1630,11 @@ async function runDbDiagnosticsUI(btn) {
       const elSoftDelete = document.getElementById("diagSoftDelete");
       const elCounts = document.getElementById("diagCounts");
 
-      if (elEngine) elEngine.textContent = data.engine || data.database || "SQL Relational (WAL)";
+      if (elEngine) {
+        const engineLabel = data.engine
+          || (typeof data.database === "string" ? data.database : (data.database && data.database.connected ? "Firebase RTDB Cloud" : "SQL Relational (WAL)"));
+        elEngine.textContent = engineLabel;
+      }
       if (elIntegrity) elIntegrity.textContent = "ON DELETE RESTRICT (مُفعل - حظر الحذف عند الارتباط)";
       if (elSoftDelete) elSoftDelete.textContent = "Soft Delete (حقل deleted_at نشط)";
       if (elCounts) elCounts.textContent = `${data.stats?.products_active || 0} نشط • ${data.stats?.products_soft_deleted || 0} محذوف لطيفاً`;
