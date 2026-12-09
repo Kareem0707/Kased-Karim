@@ -189,7 +189,14 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
 
         // OTP Verified & Atomically Burned via ETag: Issue short-lived JWT (2 hours) (F-10)
         await resetDistributedRateLimit(clientIp, "admin_login_ip");
-        const token = createAdminToken({ sub: "executive-admin", ip: clientIp, verified2FA: true }, 2 * 60 * 60 * 1000);
+        const primaryAdminEmail = ADMIN_2FA_EMAILS[0] || "";
+        const token = createAdminToken({
+          sub: "executive-admin",
+          name: "Kased Karim Admin",
+          ...(primaryAdminEmail ? { email: primaryAdminEmail } : {}),
+          ip: clientIp,
+          verified2FA: true
+        }, 2 * 60 * 60 * 1000);
 
         // Strict Secure HttpOnly Cookie (Zero Client Token Leakage)
         res.setHeader("Set-Cookie", `kk_admin_token=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=7200; Secure`);

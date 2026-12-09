@@ -779,6 +779,7 @@ function cleanupAdminDomOnLogout() {
     "adminGoogleUsersListContainer",
     "adminReviewsListContainer",
     "adminAuditLogsTableBody",
+    "adminSoftDeletedTableBody",
     "adminPrintInvoiceContainer",
     "adminRestorePointsTableBody",
     "adminCategoriesTableBody",
@@ -1593,11 +1594,19 @@ function changeOrderStatus(orderId, newStatus) {
   }
 }
 
-function deleteOrder(orderId) {
-  if (!confirm("هل أنت متأكد من حذف هذا الطلب نهائياً؟")) return;
+async function deleteOrder(orderId) {
+  if (!orderId) return;
+  if (!confirm(`هل أنت متأكد من طلب حذف الطلب #${orderId}؟\n\nسيقوم الخادم أولاً بفحص الارتباطات المالية والتشغيلية (الطبقة الأولى)، وفي حال السماح سيتم تنفيذ حذف لطيف (Soft Delete) مع تسجيل التاريخ والمستخدم في قاعدة البيانات.`)) return;
   if (window.KK_DB) {
-    window.KK_DB.deleteOrder(orderId);
-    showToast("تم حذف الطلب بنجاح");
+    showToast("⏳ جاري فحص ارتباطات الطلب وتنفيذ الحذف اللطيف...");
+    const res = await window.KK_DB.deleteOrder(orderId);
+    if (res && res.success) {
+      showToast(`✅ ${res.message || `تم تنفيذ الحذف اللطيف للطلب #${orderId} بنجاح`}`);
+      renderAdminOrders();
+      renderAdminOverview();
+    } else {
+      showToast(`🛡️ ${(res && res.error) || "تم رفض حذف الطلب لحماية التكامل المحاسبي"}`);
+    }
   }
 }
 
@@ -1635,11 +1644,19 @@ async function runDbDiagnosticsUI(btn) {
           || (typeof data.database === "string" ? data.database : (data.database && data.database.connected ? "Firebase RTDB Cloud" : "SQL Relational (WAL)"));
         elEngine.textContent = engineLabel;
       }
-      if (elIntegrity) elIntegrity.textContent = "ON DELETE RESTRICT (مُفعل - حظر الحذف عند الارتباط)";
-      if (elSoftDelete) elSoftDelete.textContent = "Soft Delete (حقل deleted_at نشط)";
-      if (elCounts) elCounts.textContent = `${data.stats?.products_active || 0} نشط • ${data.stats?.products_soft_deleted || 0} محذوف لطيفاً`;
+      if (elIntegrity) elIntegrity.textContent = data.referentialIntegrity || "طبقة 1: رفض الحذف عند وجود ارتباطات (409 Conflict)";
+      if (elSoftDelete) elSoftDelete.textContent = data.softDeleteStatus || "طبقة 2: Soft Delete إلزامي (deleted_at + deleted_by)";
+      if (elCounts) {
+        const s = data.stats || {};
+        const pAct = s.products_active || 0;
+        const pDel = s.products_soft_deleted || 0;
+        const extraDel = (s.orders_soft_deleted || 0) + (s.categories_soft_deleted || 0) + (s.reviews_soft_deleted || 0);
+        elCounts.textContent = extraDel > 0
+          ? `${pAct} منتج نشط • ${pDel} منتج محذوف لطيفاً (+${extraDel} سجلات أخرى)`
+          : `${pAct} نشط • ${pDel} محذوف لطيفاً`;
+      }
 
-      showToast("✅ تم فحص قاعدة البيانات: التكامل المرجعي والـ Soft Delete يعملان بكفاءة!");
+      showToast("✅ تم فحص قاعدة البيانات: طبقتا حماية الارتباطات والـ Soft Delete تعملان بكفاءة!");
     } else {
       showToast("⚠️ لم يتم الرد من نقطة الفحص السحابية.");
     }
@@ -1969,14 +1986,16 @@ function initAdminEventDelegation() {
 
       case "delete-order": {
         const orderId = trigger.dataset.orderId;
-        if (!orderId) return;
-        if (confirm(`هل أنت متأكد من حذف الطلب #${orderId} نهائياً؟`)) {
-          if (window.KK_DB) {
-            window.KK_DB.deleteOrder(orderId);
-            showToast(`🗑️ تم حذف الطلب #${orderId} بنجاح`);
-            renderAdminOrders();
-            renderAdminOverview();
-          }
+        const fn = (typeof window !== "undefined" && window.deleteOrder) || (typeof deleteOrder === "function" ? deleteOrder : null);
+        if (orderId && fn) fn(orderId);
+        break;
+      }
+
+      case "restore-soft-deleted": {
+        const entityType = trigger.dataset.entityType;
+        const entityId = trigger.dataset.entityId;
+        if (entityType && entityId && typeof restoreSoftDeletedItemUI === "function") {
+          restoreSoftDeletedItemUI(entityType, entityId);
         }
         break;
       }
@@ -2271,14 +2290,17 @@ function renderAdminInventory() {
   container.appendChild(frag);
 }
 async function deleteProduct(productId) {
-  if (!confirm("هل أنت متأكد من حذف هذه القطعة من المتجر والكتالوج نهائياً ومزامنة الحذف على جميع الأجهزة؟")) return;
+  if (!confirm("هل أنت متأكد من طلب حذف هذه القطعة؟\n\nسيقوم الخادم أولاً بفحص الارتباطات (الطلبات، المبيعات، المخزون، قوائم الأسعار، التقييمات) ورفض الحذف إذا وجدت أي ارتباطات، وإذا لم توجد ارتباطات سيتم تنفيذ حذف لطيف (Soft Delete) مع تسجيل التاريخ والمستخدم في قاعدة البيانات.")) return;
   if (window.KK_DB) {
-    showToast("⏳ جاري حذف القطعة ومزامنة المتجر سحابياً...");
-    await window.KK_DB.deleteProduct(productId);
-    showToast("✅ تم حذف القطعة وتحديث وحدات المعرض بنجاح!");
-    renderAdminOverview();
-    renderAdminInventory();
-    renderAdminBackupView();
+    showToast("⏳ جاري فحص الارتباطات وتنفيذ الحذف الآمن...");
+    const res = await window.KK_DB.deleteProduct(productId);
+    if (res && res.success) {
+      showToast(`✅ ${res.message || "تم تنفيذ الحذف اللطيف للقطعة وحفظها في سجل قاعدة البيانات بنجاح!"}`);
+      renderAdminOverview();
+      renderAdminInventory();
+    } else {
+      showToast(`🛡️ ${(res && res.error) || "تم رفض حذف المنتج لوجود ارتباطات مسجلة له في قاعدة البيانات."}`);
+    }
   }
 }
 
@@ -4161,21 +4183,21 @@ async function deleteCategoryConfirm(catId) {
   const products = window.KK_DB.getProducts();
   const relatedCount = products.filter(p => p.category === catId).length;
 
-  let msg = `هل أنت متأكد من حذف قسم "${cat.name}"؟`;
+  let msg = `هل أنت متأكد من طلب حذف قسم "${cat.name}"؟\n\nسيقوم الخادم أولاً بفحص الارتباطات (المنتجات والأقسام الفرعية)، وإذا لم توجد ارتباطات سيتم تنفيذ حذف لطيف (Soft Delete) مع تسجيل التاريخ والمستخدم.`;
   if (relatedCount > 0) {
-    msg += `\n\nتنبيه: يوجد ${relatedCount} منتج مرتبط بهذا القسم حالياً.\n(سيتم حفظ نقطة استرجاع تلقائية في حال أردت التراجع).`;
+    msg += `\n\nتنبيه: يوجد حالياً ${relatedCount} منتج مرتبط بهذا القسم، وسيرفض الخادم الحذف لحماية التكامل المرجعي.`;
   }
 
   if (!confirm(msg)) return;
 
-  showToast("⏳ جاري حذف القسم وتحديث السحابة...");
+  showToast("⏳ جاري فحص ارتباطات القسم وتنفيذ الحذف الآمن...");
   const res = await window.KK_DB.deleteCategory(catId);
-  if (res.success) {
-    showToast(`🗑️ تم حذف قسم "${cat.name}" بنجاح (تم حفظ نقطة استرجاع تلقائية ومزامنة الأجهزة)`);
+  if (res && res.success) {
+    showToast(`✅ ${res.message || `تم تنفيذ الحذف اللطيف لقسم "${cat.name}" بنجاح`}`);
     renderAdminCategories();
     populateAdminCategorySelect();
   } else {
-    showToast(`⚠️ ${res.error || "فشل الحذف"}`);
+    showToast(`🛡️ ${(res && res.error) || "تم رفض حذف القسم لوجود ارتباطات مسجلة له"}`);
   }
 }
 
@@ -4287,12 +4309,10 @@ function checkDailyBackupSchedule() {
   const lastDownloadInfo = document.getElementById("adminLastDownloadInfo");
   const isAdminPage = !!document.getElementById("adminPageRoot");
 
-  // 1. Check and create daily web restore point
-  if (window.KK_DB) {
-    window.KK_DB.checkAndCreateDailyRestorePoint();
-  }
+  // Automatic backups on load/actions are strictly disabled to prevent DB saturation under load.
+  // Only display a lightweight manual backup reminder banner.
 
-  // 2. Manual opt-in daily backup reminder (never auto-download PII files silently to shared devices)
+  // Manual opt-in daily backup reminder (never auto-download or auto-snapshot DB)
   if (isAdminPage && lastDownload !== today && autoDownloadedDate !== today) {
     const isDismissed = sessionStorage.getItem("kk_dismissed_backup_banner_date") === today;
     if (banner) banner.style.display = isDismissed ? "none" : "flex";
@@ -4420,7 +4440,7 @@ function renderAdminBackupView() {
         colspan: "5",
         style: "text-align: center; padding: 2.5rem; color: var(--text-muted);",
         textContent: allPoints.length === 0
-          ? "لا توجد نقاط استرجاع محفوظة حالياً. يتم إنشاء النقاط تلقائياً عند حذف العناصر أو عبر زر 'حفظ نقطة استرجاع'."
+          ? "لا توجد نقاط استرجاع يدوية محفوظة حالياً. يمكنك إنشاء نقطة استرجاع يدوياً عند الحاجة عبر زر 'حفظ نقطة استرجاع يدوية الآن'."
           : "لم يتم العثور على أي نقاط استرجاع تطابق التاريخ أو الفلتر المحدد. جرب اختيار تاريخ آخر أو اضغط 'إعادة تعيين الفلتر'."
       })
     ]);
@@ -4485,7 +4505,7 @@ async function restoreWebPointById(pointId) {
   const point = points.find(p => p.id === pointId);
   if (!point) return;
 
-  const confirmMsg = `هل أنت متأكد من استرجاع البيانات إلى نقطة: "${point.label}" (${point.dateFormatted} - ${point.timeFormatted})؟\n\nسيتم استرجاع جميع المنتجات والطلبات والأقسام كما كانت في هذه اللحظة، ومزامنتها فورياً على جميع الأجهزة والهواتف مع حفظ نقطة أمان تلقائية للوضع الحالي.`;
+  const confirmMsg = `هل أنت متأكد من استرجاع البيانات إلى نقطة: "${point.label}" (${point.dateFormatted} - ${point.timeFormatted})؟\n\nسيتم استرجاع جميع المنتجات والطلبات والأقسام كما كانت في هذه اللحظة ومزامنتها سحابياً (يُنصح بتحميل نسخة احتياطية يدوية أولاً إن رغبت).`;
   if (!confirm(confirmMsg)) return;
 
   showToast("⏳ جاري استرجاع البيانات ومزامنة جميع الأجهزة سحابياً...");
@@ -4579,7 +4599,7 @@ async function applyFileRestore(e) {
     return;
   }
 
-  if (!confirm("تحذير: هل أنت متأكد من استرجاع بيانات هذا الملف بالكامل؟ سيتم استبدال المنتجات والطلبات الحالية ومزامنتها على كافة الأجهزة مع حفظ نقطة أمان تلقائية أولاً.")) {
+  if (!confirm("تحذير: هل أنت متأكد من استرجاع بيانات هذا الملف بالكامل؟ سيتم استبدال البيانات الحالية ومزامنتها على كافة الأجهزة (يُنصح بتحميل نسخة يدوية حالية أولاً).")) {
     return;
   }
 
@@ -4609,7 +4629,7 @@ async function applyFileRestore(e) {
 
 async function emergencyFactoryReset() {
   if (!window.KK_DB) return;
-  const firstConfirm = confirm("تنبيه خطير جداً:\nهل أنت متأكد من رغبتك في إعادة ضبط المصنع ومزامنتها على جميع الأجهزة؟\nسيتم استرجاع الكتالوج الأصلي والطلبات الافتراضية مع حفظ نقطة استرجاع أمان تلقائية.");
+  const firstConfirm = confirm("تنبيه خطير جداً:\nهل أنت متأكد من رغبتك في إعادة ضبط المصنع ومزامنتها على جميع الأجهزة؟\nسيتم استرجاع الكتالوج الأصلي الافتراضي (يُنصح بتحميل نسخة احتياطية يدوية أولاً قبل المتابعة).");
   if (!firstConfirm) return;
 
   const pin = prompt("لإتمام إعادة ضبط المصنع، يرجى كتابة كلمة 'تأكيد':");
@@ -5019,11 +5039,11 @@ async function moderateReviewAction(reviewId, newStatus) {
 window.moderateReviewAction = moderateReviewAction;
 
 async function deleteAdminReview(reviewId) {
-  if (!confirm("هل أنت متأكد من حذف هذا التقييم نهائياً؟")) return;
+  if (!confirm("هل أنت متأكد من تنفيذ الحذف اللطيف (Soft Delete) لهذا التقييم؟ سيتم إخفاؤه من المتجر مع حفظ تاريخ الحذف والمستخدم في قاعدة البيانات.")) return;
   if (!window.KK_DB) return;
   try {
     await window.KK_DB.deleteReview(reviewId);
-    showToast("🗑️ تم حذف التقييم");
+    showToast("✅ تم تنفيذ الحذف اللطيف للتقييم وحفظه في سجل قاعدة البيانات");
     renderAdminReviews();
   } catch (err) {
     showToast(`❌ ${err.message}`);
@@ -5032,67 +5052,211 @@ async function deleteAdminReview(reviewId) {
 window.deleteAdminReview = deleteAdminReview;
 
 // ----------------------------------------------------------------------------
-// AUDIT & ACTIVITY HISTORY (PRD Section 3)
+// AUDIT & ACTIVITY HISTORY + SOFT-DELETED ARCHIVE (Server-Backed)
 // ----------------------------------------------------------------------------
-function renderAdminAuditLogs() {
+function formatAuditTimestampCairo(tsOrIso) {
+  if (!tsOrIso) return "-";
+  try {
+    const d = new Date(tsOrIso);
+    if (isNaN(d.getTime())) return String(tsOrIso);
+    return d.toLocaleDateString("ar-EG", {
+      timeZone: "Africa/Cairo",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  } catch (e) {
+    return String(tsOrIso);
+  }
+}
+
+async function restoreSoftDeletedItemUI(entityType, entityId) {
+  if (!window.KK_DB || !entityType || !entityId) return;
+  if (!confirm("هل تريد استرجاع هذا السجل المحذوف لطيفاً وإعادته للحالة النشطة؟")) return;
+  showToast("⏳ جاري استرجاع السجل...");
+  const res = await window.KK_DB.restoreSoftDeletedEntity(entityType, entityId);
+  if (res && res.success) {
+    showToast(`✅ ${res.message || "تم استرجاع السجل بنجاح"}`);
+    renderAdminAuditLogs();
+    if (entityType === "product") {
+      renderAdminOverview();
+      renderAdminInventory();
+    } else if (entityType === "category") {
+      renderAdminCategories();
+      populateAdminCategorySelect();
+    } else if (entityType === "order") {
+      renderAdminOrders();
+      renderAdminOverview();
+    } else if (entityType === "review") {
+      renderAdminReviews();
+    }
+  } else {
+    showToast(`⚠️ ${(res && res.error) || "تعذر استرجاع السجل"}`);
+  }
+}
+window.restoreSoftDeletedItemUI = restoreSoftDeletedItemUI;
+
+async function renderAdminAuditLogs() {
   const tbody = document.getElementById("adminAuditLogsTableBody");
+  const softDeletedTbody = document.getElementById("adminSoftDeletedTableBody");
   if (!tbody || !window.KK_DB) return;
 
-  const logs = window.KK_DB.getAuditLogs();
+  let serverData = null;
+  if (typeof window.KK_DB.fetchServerAuditData === "function") {
+    serverData = await window.KK_DB.fetchServerAuditData(true);
+  }
+
+  const serverLogs = (serverData && Array.isArray(serverData.logs)) ? serverData.logs : [];
+  const localLogs = window.KK_DB.getAuditLogs() || [];
+  const logs = serverLogs.length > 0 ? serverLogs : localLogs;
+
+  const actionLabels = {
+    order_created: "إنشاء طلب جديد",
+    order_status_updated: "تحديث حالة طلب",
+    order_payment_updated: "تحديث تحصيل النقدية",
+    order_deleted: "حذف لطيف لطلب",
+    order_soft_deleted: "حذف لطيف لطلب (Soft Delete)",
+    order_delete_blocked: "رفض حذف طلب (حماية طبقة 1)",
+    order_restored: "استرجاع طلب محذوف",
+    product_created: "إضافة منتج جديد",
+    product_updated: "تعديل منتج",
+    product_deleted: "حذف لطيف لمنتج",
+    product_soft_deleted: "حذف لطيف لمنتج (Soft Delete)",
+    product_delete_blocked: "رفض حذف منتج (حماية طبقة 1)",
+    product_restored: "استرجاع منتج محذوف",
+    products_bulk_sync: "مزامنة كتالوج المنتجات",
+    categories_updated: "تحديث الأقسام",
+    category_deleted: "حذف لطيف لقسم",
+    category_soft_deleted: "حذف لطيف لقسم (Soft Delete)",
+    category_delete_blocked: "رفض حذف قسم (حماية طبقة 1)",
+    category_restored: "استرجاع قسم محذوف",
+    stock_updated: "تعديل المخزون",
+    delivery_areas_updated: "تحديث لوائح التوصيل",
+    review_submitted: "استلام تقييم عميل",
+    review_moderated: "مراجعة تقييم",
+    review_deleted: "حذف لطيف لتقييم",
+    review_soft_deleted: "حذف لطيف لتقييم (Soft Delete)",
+    review_restored: "استرجاع تقييم محذوف",
+    backup_manual_snapshot: "حفظ نسخة يدوية",
+    backup_restored: "استرجاع نسخة احتياطية",
+    customer_registered: "تسجيل عميل جديد",
+    bulk_csv_import: "استيراد مجمع عبر CSV"
+  };
+
   if (!logs || logs.length === 0) {
     const emptyRow = createSafeEl("tr", {}, [
       createSafeEl("td", {
-        colspan: "4",
+        colspan: "5",
         style: "text-align: center; color: var(--text-muted); padding: 2rem;",
         textContent: "لا توجد أنشطة مسجلة في السجل حتى الآن."
       })
     ]);
     safeClearContainer(tbody);
     tbody.appendChild(emptyRow);
-    return;
+  } else {
+    const frag = document.createDocumentFragment();
+
+    logs.forEach(entry => {
+      const timeLabel = entry.dateFormatted || formatAuditTimestampCairo(entry.timestampIso || entry.timestamp);
+      const actorLabel = entry.actor || "الإدارة";
+      const isBlocked = String(entry.action || "").includes("blocked");
+      const isSoftDel = String(entry.action || "").includes("soft_deleted");
+      const actionColor = isBlocked ? "#D97706" : (isSoftDel ? "#DC2626" : "var(--text-main)");
+
+      const tr = createSafeEl("tr", {}, [
+        createSafeEl("td", { style: "font-size: 0.8rem; color: var(--text-muted); white-space: nowrap;" }, [
+          createSafeEl("i", { class: "fas fa-clock", style: "margin-left: 0.25rem;" }),
+          document.createTextNode(` ${timeLabel}`)
+        ]),
+        createSafeEl("td", {}, [
+          createSafeEl("span", {
+            style: `font-weight: 700; color: ${actionColor}; font-size: 0.82rem;`,
+            textContent: actionLabels[entry.action] || String(entry.action || "")
+          })
+        ]),
+        createSafeEl("td", {}, [
+          createSafeEl("span", {
+            style: "font-size: 0.8rem; font-weight: 700; color: #1E40AF; background: rgba(59,130,246,0.1); padding: 2px 8px; border-radius: 999px;",
+            textContent: String(actorLabel)
+          })
+        ]),
+        createSafeEl("td", { style: "font-size: 0.85rem; color: #334155;", textContent: String(entry.details || "") }),
+        createSafeEl("td", {}, [
+          createSafeEl("span", { style: "font-family: monospace; font-size: 0.75rem; color: var(--text-muted);", textContent: String(entry.id || "") })
+        ])
+      ]);
+      frag.appendChild(tr);
+    });
+
+    safeClearContainer(tbody);
+    tbody.appendChild(frag);
   }
 
-  const actionLabels = {
-    order_created: "إنشاء طلب جديد",
-    order_status_updated: "تحديث حالة طلب",
-    order_payment_updated: "تحديث تحصيل النقدية",
-    order_deleted: "حذف طلب",
-    product_created: "إضافة وحدة إضاءة",
-    product_updated: "تعديل وحدة إضاءة",
-    product_deleted: "حذف وحدة إضاءة",
-    stock_updated: "تعديل المخزون",
-    delivery_areas_updated: "تحديث لوائح التوصيل",
-    review_submitted: "استلام تقييم عميل",
-    review_moderated: "مراجعة تقييم",
-    review_deleted: "حذف تقييم",
-    customer_registered: "تسجيل عميل جديد",
-    bulk_csv_import: "استيراد مجمع عبر CSV"
-  };
+  // Render Soft-Deleted Archive Table (Products, Categories, Orders, Reviews with deleted_at & deleted_by)
+  if (softDeletedTbody) {
+    const softDeletedItems = (serverData && Array.isArray(serverData.softDeleted)) ? serverData.softDeleted : [];
+    const entityLabels = {
+      product: "منتج",
+      category: "قسم",
+      order: "طلب",
+      review: "تقييم"
+    };
 
-  const frag = document.createDocumentFragment();
-
-  logs.forEach(entry => {
-    const tr = createSafeEl("tr", {}, [
-      createSafeEl("td", { style: "font-size: 0.8rem; color: var(--text-muted); white-space: nowrap;" }, [
-        createSafeEl("i", { class: "fas fa-clock", style: "margin-left: 0.25rem;" }),
-        document.createTextNode(` ${entry.dateFormatted || ''}`)
-      ]),
-      createSafeEl("td", {}, [
-        createSafeEl("span", {
-          style: "font-weight: 700; color: var(--text-main); font-size: 0.82rem;",
-          textContent: actionLabels[entry.action] || String(entry.action || "")
+    if (softDeletedItems.length === 0) {
+      const emptySoft = createSafeEl("tr", {}, [
+        createSafeEl("td", {
+          colspan: "5",
+          style: "text-align: center; color: var(--text-muted); padding: 1.75rem;",
+          textContent: "لا توجد سجلات محذوفة لطيفاً (Soft Deleted) في قاعدة البيانات حالياً."
         })
-      ]),
-      createSafeEl("td", { style: "font-size: 0.85rem; color: #334155;", textContent: String(entry.details || "") }),
-      createSafeEl("td", {}, [
-        createSafeEl("span", { style: "font-family: monospace; font-size: 0.75rem; color: var(--text-muted);", textContent: String(entry.id || "") })
-      ])
-    ]);
-    frag.appendChild(tr);
-  });
-
-  safeClearContainer(tbody);
-  tbody.appendChild(frag);
+      ]);
+      safeClearContainer(softDeletedTbody);
+      softDeletedTbody.appendChild(emptySoft);
+    } else {
+      const softFrag = document.createDocumentFragment();
+      softDeletedItems.forEach(item => {
+        const tr = createSafeEl("tr", {}, [
+          createSafeEl("td", {}, [
+            createSafeEl("span", {
+              style: "font-size: 0.75rem; font-weight: 800; padding: 3px 8px; border-radius: 6px; background: rgba(239,68,68,0.1); color: #B91C1C;",
+              textContent: entityLabels[item.entityType] || String(item.entityType || "")
+            })
+          ]),
+          createSafeEl("td", {}, [
+            createSafeEl("div", { style: "font-weight: 700; color: #0F172A; font-size: 0.88rem;", textContent: String(item.name || item.id || "") }),
+            createSafeEl("div", { style: "font-size: 0.75rem; color: var(--text-muted); font-family: monospace;", textContent: `${item.id}${item.extra ? " • " + item.extra : ""}` })
+          ]),
+          createSafeEl("td", { style: "font-size: 0.8rem; color: #475569; white-space: nowrap;", textContent: formatAuditTimestampCairo(item.deleted_at) }),
+          createSafeEl("td", {}, [
+            createSafeEl("span", {
+              style: "font-size: 0.8rem; font-weight: 700; color: #1E40AF; background: rgba(59,130,246,0.1); padding: 2px 8px; border-radius: 999px;",
+              textContent: String(item.deleted_by || "غير مسجل")
+            })
+          ]),
+          createSafeEl("td", {}, [
+            createSafeEl("button", {
+              type: "button",
+              class: "action-btn-sm btn-restore",
+              dataset: {
+                action: "restore-soft-deleted",
+                entityType: String(item.entityType || ""),
+                entityId: String(item.id || "")
+              },
+              title: "استرجاع هذا السجل فوراً"
+            }, [
+              createSafeEl("i", { class: "fas fa-rotate-left" }),
+              document.createTextNode(" استرجاع")
+            ])
+          ])
+        ]);
+        softFrag.appendChild(tr);
+      });
+      safeClearContainer(softDeletedTbody);
+      softDeletedTbody.appendChild(softFrag);
+    }
+  }
 }
 // ----------------------------------------------------------------------------
 // BULK CSV PRODUCT IMPORT & VALIDATION (PRD Section 6)

@@ -408,8 +408,8 @@ class KasedKarimDB {
     // E. Orders are strictly memory-only (CWE-312 & ASVS L3)
     this.#inMemoryOrders = [];
 
-    // F. Automatic daily restore point check
-    this.checkAndCreateDailyRestorePoint();
+    // Automatic backups on load/actions are intentionally disabled to protect DB scalability and latency.
+    // Data safety during operations is enforced server-side via Layer 1 Referential Guards + Layer 2 Soft Delete.
   }
 
   // --------------------------------------------------------------------------
@@ -592,19 +592,12 @@ class KasedKarimDB {
       });
 
       if (res.ok && res.data && res.data.success && Array.isArray(res.data.products) && res.data.products.length > 0) {
-        let cloudProducts = res.data.products;
-
-        // Retrieve tombstone deleted IDs
-        let deletedIds = new Set();
+        // Backend is authoritative for Soft Delete (strictly excludes deleted_at items)
+        const cloudProducts = res.data.products.filter(p => p && p.id && !p.deleted_at && p.deleted !== true);
         try {
-          const rawDel = localStorage.getItem("kk_deleted_product_ids_v1");
-          if (rawDel) {
-            const parsed = JSON.parse(rawDel);
-            if (Array.isArray(parsed)) parsed.forEach(id => deletedIds.add(id));
-          }
+          localStorage.removeItem("kk_deleted_product_ids_v1");
         } catch (e) {}
 
-        cloudProducts = cloudProducts.filter(p => p && p.id && !deletedIds.has(p.id));
         const currentProducts = this.getProducts();
 
         const currentStr = JSON.stringify(currentProducts);
@@ -746,7 +739,7 @@ class KasedKarimDB {
   // --------------------------------------------------------------------------
   // 5. PRODUCTS MANAGEMENT & CLOUD PUSH
   // --------------------------------------------------------------------------
-  async sendProductToCloud(product) {
+  async sendProductToCloud(product, isUpdate = false) {
     if (!product || !product.id) return false;
 
     const safeProduct = {
@@ -771,8 +764,11 @@ class KasedKarimDB {
     };
 
     try {
-      const res = await safeApiFetch("/api/products", {
-        method: "POST",
+      const endpoint = isUpdate
+        ? `/api/products?id=${encodeURIComponent(safeProduct.id)}`
+        : "/api/products";
+      const res = await safeApiFetch(endpoint, {
+        method: isUpdate ? "PUT" : "POST",
         body: JSON.stringify(safeProduct)
       });
       return res.ok;
@@ -782,12 +778,15 @@ class KasedKarimDB {
   }
 
   async deleteProductFromCloud(productId) {
-    if (!productId) return;
+    if (!productId) return { ok: false, status: 400, data: { success: false, error: "معرف المنتج مفقود" } };
     try {
-      await safeApiFetch(`/api/products?id=${encodeURIComponent(String(productId))}`, {
+      const res = await safeApiFetch(`/api/products?id=${encodeURIComponent(String(productId))}`, {
         method: "DELETE"
       });
-    } catch (e) {}
+      return res;
+    } catch (e) {
+      return { ok: false, status: 0, data: { success: false, error: e?.message || "تعذر الاتصال بالخادم لإتمام عملية الحذف" } };
+    }
   }
 
   async syncAllLocalProductsToCloud() {
@@ -898,8 +897,9 @@ class KasedKarimDB {
       localStorage.setItem(DB_KEYS.PRODUCTS, JSON.stringify(products));
     } catch (e) {}
 
-    // Cloud push
-    this.sendProductToCloud(newProduct);
+    // Cloud push (POST for creation)
+    this.sendProductToCloud(newProduct, false);
+    this.logActivity("product_created", `إضافة منتج جديد: ${newProduct.name} (${newProduct.id})`);
 
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("kk_products_updated", { detail: newProduct }));
@@ -919,7 +919,7 @@ class KasedKarimDB {
     if (idx === -1) return { success: false, error: "المنتج غير موجود" };
 
     const oldProduct = products[idx];
-    this.saveWebRestorePoint(`قبل تعديل المنتج: ${oldProduct.name}`);
+    // NO automatic backup on edit: avoids heavy full-DB snapshots under load
 
     const updatedProduct = {
       ...oldProduct,
@@ -935,7 +935,8 @@ class KasedKarimDB {
       localStorage.setItem(DB_KEYS.PRODUCTS, JSON.stringify(products));
     } catch (e) {}
 
-    await this.sendProductToCloud(updatedProduct);
+    await this.sendProductToCloud(updatedProduct, true);
+    this.logActivity("product_updated", `تعديل المنتج: ${updatedProduct.name} (${productId})`);
 
     this.recalculateAllProductSales();
     if (typeof window !== "undefined") {
@@ -945,38 +946,48 @@ class KasedKarimDB {
   }
 
   async deleteProduct(productId) {
-    if (!productId) return false;
+    if (!productId) return { success: false, error: "معرف المنتج مطلوب" };
     const targetIdStr = String(productId);
-
-    // 1. Capture current catalog and save Safety Restore Point BEFORE any mutation or tombstone!
     let products = this.getProducts();
     const target = products.find(p => p && String(p.id) === targetIdStr);
-    this.saveWebRestorePoint(`قبل حذف المنتج: ${(target && target.name) ? target.name : targetIdStr}`);
 
-    // 2. Tombstone tracking
-    try {
-      const rawDeleted = localStorage.getItem("kk_deleted_product_ids_v1");
-      const deletedIds = rawDeleted ? JSON.parse(rawDeleted) : [];
-      if (!deletedIds.includes(targetIdStr)) {
-        deletedIds.push(targetIdStr);
-        localStorage.setItem("kk_deleted_product_ids_v1", JSON.stringify(deletedIds));
-      }
-    } catch (e) {}
+    // NO automatic backup on delete!
+    // Layer 1 (Referential Guard) + Layer 2 (Mandatory Soft Delete with deleted_at + deleted_by)
+    // MUST execute and succeed on the backend BEFORE mutating local UI state!
+    const cloudRes = await this.deleteProductFromCloud(targetIdStr);
+    if (!cloudRes || !cloudRes.ok || !cloudRes.data || cloudRes.data.success !== true) {
+      return {
+        success: false,
+        blocked: Boolean(cloudRes?.data?.blocked || cloudRes?.status === 409),
+        status: cloudRes?.status || 0,
+        error: cloudRes?.data?.error || "تم رفض عملية الحذف أو تعذر إتمامها على الخادم.",
+        relations: cloudRes?.data?.relations || null
+      };
+    }
 
-    // 3. Filter local products
+    // Backend confirmed Soft Delete (Layer 1 passed + Layer 2 persisted deleted_at & deleted_by)
     products = products.filter(p => p && String(p.id) !== targetIdStr);
     try {
       localStorage.setItem(DB_KEYS.PRODUCTS, JSON.stringify(products));
     } catch (e) {}
 
-    // 4. Cloud Soft Delete ONLY (do NOT bulk overwrite with PUT, which would erase soft-deleted records!)
-    await this.deleteProductFromCloud(targetIdStr);
+    this.logActivity(
+      "product_deleted",
+      `حذف لطيف للمنتج: ${(target && target.name) ? target.name : targetIdStr} (${targetIdStr}) بواسطة ${cloudRes.data.deleted_by || "الإدارة"}`
+    );
 
     this.recalculateAllProductSales();
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("kk_products_updated", { detail: { deletedId: targetIdStr } }));
     }
-    return true;
+    return {
+      success: true,
+      softDeleted: true,
+      id: targetIdStr,
+      deleted_at: cloudRes.data.deleted_at || null,
+      deleted_by: cloudRes.data.deleted_by || null,
+      message: cloudRes.data.message || "تم تنفيذ الحذف اللطيف للمنتج بنجاح."
+    };
   }
 
   // --------------------------------------------------------------------------
@@ -1229,32 +1240,55 @@ class KasedKarimDB {
     }
   }
 
-  deleteOrder(orderId) {
-    if (!orderId) return false;
-    const target = this.#inMemoryOrders.find(o => o && o.id === orderId);
-    if (target) {
-      this.saveWebRestorePoint(`قبل حذف طلب: #${orderId} (${(target.customer && target.customer.name) || ""})`);
+  async deleteOrder(orderId) {
+    if (!orderId) return { success: false, error: "معرف الطلب مطلوب" };
+    const targetIdStr = String(orderId);
+    const target = this.#inMemoryOrders.find(o => o && String(o.id) === targetIdStr);
+
+    // NO automatic backup on delete! Backend Layer 1 Guard + Layer 2 Soft Delete FIRST.
+    const cloudRes = await this.deleteOrderFromCloud(targetIdStr);
+    if (!cloudRes || !cloudRes.ok || !cloudRes.data || cloudRes.data.success !== true) {
+      return {
+        success: false,
+        blocked: Boolean(cloudRes?.data?.blocked || cloudRes?.status === 409),
+        status: cloudRes?.status || 0,
+        error: cloudRes?.data?.error || "تم رفض حذف الطلب أو تعذر إتمامه على الخادم.",
+        relations: cloudRes?.data?.relations || null
+      };
     }
 
-    this.#inMemoryOrders = this.#inMemoryOrders.filter(o => o && o.id !== orderId);
-    this.#knownOrderIds.delete(orderId);
+    this.#inMemoryOrders = this.#inMemoryOrders.filter(o => o && String(o.id) !== targetIdStr);
+    this.#knownOrderIds.delete(targetIdStr);
 
-    this.deleteOrderFromCloud(orderId);
+    this.logActivity(
+      "order_deleted",
+      `حذف لطيف للطلب #${targetIdStr} (${(target && target.customer && target.customer.name) || "عميل"}) بواسطة ${cloudRes.data.deleted_by || "الإدارة"}`
+    );
+
     this.recalculateAllProductSales();
-
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("kk_orders_updated"));
     }
-    return true;
+    return {
+      success: true,
+      softDeleted: true,
+      id: targetIdStr,
+      deleted_at: cloudRes.data.deleted_at || null,
+      deleted_by: cloudRes.data.deleted_by || null,
+      message: cloudRes.data.message || "تم تنفيذ الحذف اللطيف للطلب بنجاح."
+    };
   }
 
   async deleteOrderFromCloud(orderId) {
-    if (!orderId) return;
+    if (!orderId) return { ok: false, status: 400, data: { success: false, error: "معرف الطلب مفقود" } };
     try {
-      await safeApiFetch(`/api/orders?id=${encodeURIComponent(String(orderId))}`, {
+      const res = await safeApiFetch(`/api/orders?id=${encodeURIComponent(String(orderId))}`, {
         method: "DELETE"
       });
-    } catch (e) {}
+      return res;
+    } catch (e) {
+      return { ok: false, status: 0, data: { success: false, error: e?.message || "تعذر الاتصال بالخادم" } };
+    }
   }
 
   getUnreadOrdersCount() {
@@ -1485,9 +1519,28 @@ class KasedKarimDB {
     const deletedCat = categories.find(c => c && c.id === id);
     if (!deletedCat) return { success: false, error: "القسم غير موجود" };
 
-    this.saveWebRestorePoint(`قبل حذف قسم: ${deletedCat.name}`);
+    // NO automatic backup on delete!
+    // Backend Layer 1 Guard (409 if products or subcategories linked) + Layer 2 Soft Delete FIRST.
+    let cloudRes;
+    try {
+      cloudRes = await safeApiFetch(`/api/settings?type=categories&id=${encodeURIComponent(String(id))}`, {
+        method: "DELETE"
+      });
+    } catch (e) {
+      return { success: false, error: e?.message || "تعذر الاتصال بالخادم لحذف القسم" };
+    }
 
-    categories = categories.filter(c => c && c.id !== id && c.parentId !== id);
+    if (!cloudRes || !cloudRes.ok || !cloudRes.data || cloudRes.data.success !== true) {
+      return {
+        success: false,
+        blocked: Boolean(cloudRes?.data?.blocked || cloudRes?.status === 409),
+        status: cloudRes?.status || 0,
+        error: cloudRes?.data?.error || "تم رفض حذف القسم لوجود ارتباطات أو تعذر الاتصال بالخادم.",
+        relations: cloudRes?.data?.relations || null
+      };
+    }
+
+    categories = categories.filter(c => c && c.id !== id);
     try {
       localStorage.setItem(DB_KEYS.CATEGORIES, JSON.stringify(categories));
     } catch (e) {}
@@ -1496,12 +1549,22 @@ class KasedKarimDB {
       window.CATEGORIES = categories;
     }
 
-    await this.sendCategoriesToCloud(categories);
+    this.logActivity(
+      "category_deleted",
+      `حذف لطيف للقسم: ${deletedCat.name} (${id}) بواسطة ${cloudRes.data.deleted_by || "الإدارة"}`
+    );
 
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("kk_categories_updated", { detail: { action: "delete", id } }));
     }
-    return { success: true };
+    return {
+      success: true,
+      softDeleted: true,
+      id,
+      deleted_at: cloudRes.data.deleted_at || null,
+      deleted_by: cloudRes.data.deleted_by || null,
+      message: cloudRes.data.message || `تم تنفيذ الحذف اللطيف للقسم "${deletedCat.name}" بنجاح.`
+    };
   }
 
   async syncCategoriesFromCloud() {
@@ -1730,7 +1793,7 @@ class KasedKarimDB {
       localStorage.setItem("kk_last_downloaded_backup_time", Date.now().toString());
     } catch (e) {}
 
-    this.saveWebRestorePoint(`تحميل ملف جهاز: ${dateStr}`, backupData);
+    // Manual file download only — do NOT trigger extra DB backup writes on download
     return { success: true, fileName, backupData };
   }
 
@@ -1802,13 +1865,8 @@ class KasedKarimDB {
       } catch (err) {}
     }
 
-    // Push snapshot to /api/restore-points and /api/backup ONLY when authenticated as admin
+    // Push manual snapshot to /api/backup ONLY when explicitly triggered by an authenticated admin
     if (typeof this.isAdminUser === "function" && this.isAdminUser()) {
-      safeApiFetch("/api/restore-points", {
-        method: "POST",
-        body: JSON.stringify(newPoint)
-      }).catch(() => null);
-
       safeApiFetch("/api/backup", {
         method: "POST",
         body: JSON.stringify(newPoint)
@@ -1822,14 +1880,9 @@ class KasedKarimDB {
   }
 
   checkAndCreateDailyRestorePoint() {
-    try {
-      const today = new Date().toISOString().slice(0, 10);
-      const lastDaily = localStorage.getItem("kk_last_daily_restore_point_date");
-      if (lastDaily !== today) {
-        this.saveWebRestorePoint(`نسخة يومية تلقائية (${today})`);
-        localStorage.setItem("kk_last_daily_restore_point_date", today);
-      }
-    } catch (e) {}
+    // Intentionally disabled: automatic backups on page load or UI actions cause heavy DB load at scale.
+    // Backups are strictly manual on-demand or scheduled server-side off-peak.
+    return false;
   }
 
   async restoreFromData(backupData, syncToCloud = true) {
@@ -1842,10 +1895,6 @@ class KasedKarimDB {
     this.#restoreLockTimer = setTimeout(() => {
       this.#isRestoring = false;
     }, 15000);
-
-    try {
-      this.saveWebRestorePoint("نقطة أمان تلقائية (قبل الاسترجاع)");
-    } catch (e) {}
 
     // 1. Restore Products
     if (Array.isArray(backupData.products)) {
@@ -1973,8 +2022,6 @@ class KasedKarimDB {
   }
 
   async restoreFactoryDefaults() {
-    this.saveWebRestorePoint("قبل استعادة ضبط المصنع");
-
     const defaultProducts = [...(typeof INITIAL_PRODUCTS !== "undefined" ? INITIAL_PRODUCTS : [])];
     const defaultOrders = [];
     const defaultCategories = typeof INITIAL_CATEGORIES !== "undefined" ? [...INITIAL_CATEGORIES] : [...this.getCategories()];
@@ -2443,6 +2490,57 @@ class KasedKarimDB {
       return data ? JSON.parse(data) : [];
     } catch (e) {
       return [];
+    }
+  }
+
+  async fetchServerAuditData(includeDeleted = true) {
+    try {
+      const qs = includeDeleted ? "?include_deleted=1&limit=150" : "?limit=150";
+      const res = await safeApiFetch(`/api/audit${qs}&t=${Date.now()}`, {
+        cache: "no-store",
+        timeout: 8000
+      });
+      if (res.ok && res.data && res.data.success) {
+        return res.data;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  async restoreSoftDeletedEntity(entityType, entityId) {
+    if (!entityType || !entityId) {
+      return { success: false, error: "بيانات الاسترجاع غير مكتملة" };
+    }
+    const idStr = String(entityId);
+    let endpoint = "";
+    let body = { action: "restore", id: idStr };
+    if (entityType === "product") {
+      endpoint = `/api/products?id=${encodeURIComponent(idStr)}&action=restore`;
+    } else if (entityType === "category") {
+      endpoint = `/api/settings?type=categories&id=${encodeURIComponent(idStr)}&action=restore`;
+      body = { type: "categories", action: "restore", id: idStr };
+    } else if (entityType === "order") {
+      endpoint = `/api/orders?id=${encodeURIComponent(idStr)}&action=restore`;
+    } else if (entityType === "review") {
+      endpoint = `/api/reviews?id=${encodeURIComponent(idStr)}&action=restore`;
+    } else {
+      return { success: false, error: "نوع العنصر غير مدعوم للاسترجاع" };
+    }
+
+    try {
+      const res = await safeApiFetch(endpoint, {
+        method: "PATCH",
+        body: JSON.stringify(body)
+      });
+      if (res.ok && res.data && res.data.success) {
+        if (entityType === "product") await this.syncProductsFromCloud(false);
+        if (entityType === "category") await this.syncCategoriesFromCloud();
+        if (entityType === "order") await this.syncFromCloud(false);
+        return res.data;
+      }
+      return { success: false, error: res?.data?.error || "تعذر استرجاع العنصر المحذوف" };
+    } catch (e) {
+      return { success: false, error: e?.message || "تعذر الاتصال بالخادم للاسترجاع" };
     }
   }
 }

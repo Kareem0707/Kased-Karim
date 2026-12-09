@@ -31,6 +31,14 @@
         "dateFormatted": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 50)" },
         "timeFormatted": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 50)" },
         "adminNotes": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 1000)" },
+        "updatedAt": { ".validate": "!newData.exists() || newData.isNumber()" },
+        "paidAt": { ".validate": "!newData.exists() || newData.isNumber()" },
+        "collectedBy": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 100)" },
+        "deleted": { ".validate": "!newData.exists() || newData.isBoolean()" },
+        "deleted_at": { ".validate": "!newData.exists() || newData.val() == null || newData.isString() || newData.isNumber()" },
+        "deleted_by": { ".validate": "!newData.exists() || newData.val() == null || (newData.isString() && newData.val().length <= 120)" },
+        "restored_at": { ".validate": "!newData.exists() || newData.val() == null || newData.isString()" },
+        "restored_by": { ".validate": "!newData.exists() || newData.val() == null || (newData.isString() && newData.val().length <= 120)" },
         "customer": {
           ".validate": "newData.hasChildren(['name', 'phone', 'address'])",
           "id": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)" },
@@ -107,7 +115,10 @@
         "createdAt": { ".validate": "!newData.exists() || newData.isNumber()" },
         "updatedAt": { ".validate": "!newData.exists() || newData.isNumber()" },
         "deleted": { ".validate": "!newData.exists() || newData.isBoolean()" },
-        "deleted_at": { ".validate": "!newData.exists() || newData.isString() || newData.isNumber()" },
+        "deleted_at": { ".validate": "!newData.exists() || newData.val() == null || newData.isString() || newData.isNumber()" },
+        "deleted_by": { ".validate": "!newData.exists() || newData.val() == null || (newData.isString() && newData.val().length <= 120)" },
+        "restored_at": { ".validate": "!newData.exists() || newData.val() == null || newData.isString()" },
+        "restored_by": { ".validate": "!newData.exists() || newData.val() == null || (newData.isString() && newData.val().length <= 120)" },
         "$other": { ".validate": false }
       }
     },
@@ -169,7 +180,13 @@
         "createdAt": { ".validate": "!newData.exists() || (newData.isNumber() && newData.val() <= now)" },
         "customerId": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)" },
         "moderatedAt": { ".validate": "!newData.exists() || (newData.isNumber() && newData.val() <= now)" },
-        "moderatedBy": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)" },
+        "moderatedBy": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 100)" },
+        "updatedAt": { ".validate": "!newData.exists() || newData.isNumber()" },
+        "deleted": { ".validate": "!newData.exists() || newData.isBoolean()" },
+        "deleted_at": { ".validate": "!newData.exists() || newData.val() == null || newData.isString() || newData.isNumber()" },
+        "deleted_by": { ".validate": "!newData.exists() || newData.val() == null || (newData.isString() && newData.val().length <= 120)" },
+        "restored_at": { ".validate": "!newData.exists() || newData.val() == null || newData.isString()" },
+        "restored_by": { ".validate": "!newData.exists() || newData.val() == null || (newData.isString() && newData.val().length <= 120)" },
         "$other": { ".validate": false }
       }
     },
@@ -194,6 +211,11 @@
 
     "backups": {
       ".read": false,
+      ".write": false
+    },
+
+    "audit_logs": {
+      ".read": "auth != null && auth.token.email_verified === true && auth.token.role === 'admin'",
       ".write": false
     },
 

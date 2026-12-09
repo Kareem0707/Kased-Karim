@@ -125,7 +125,7 @@ async function trackHandler(req, res, { requestId, safeBody } = {}) {
 
       if (orderRes.ok) {
         const data = await orderRes.json();
-        if (data && typeof data === "object" && !Array.isArray(data) && (data.id || data.orderNumber)) {
+        if (data && typeof data === "object" && !Array.isArray(data) && (data.id || data.orderNumber) && !data.deleted_at && data.deleted !== true) {
           targetOrder = data;
         }
       }

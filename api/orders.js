@@ -8,6 +8,8 @@ import { verifyTurnstile, extractTurnstileToken } from "../lib/turnstile.js";
 import { enforceRateLimit, getClientIp } from "../lib/rateLimit.js";
 import {
   verifyAdminRequest,
+  getAdminActor,
+  recordAuditLog,
   verifyCustomerRequest,
   normalizeIpForRateLimit,
   checkDistributedRateLimit,
@@ -308,7 +310,7 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
 
         const { orders } = await fetchOrdersFromCloud(req);
         const customerOrders = orders.filter(o => {
-          if (!o) return false;
+          if (!o || o.deleted_at || o.deleted === true) return false;
           const orderCustId = sanitizePathId(o.customerId || (o.customer && o.customer.id));
           const orderEmail = (o.customer?.email || o.email || "").trim().toLowerCase();
           const matchCustId = Boolean(authCustId && orderCustId && authCustId === orderCustId);
@@ -335,8 +337,12 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
         });
       }
 
-      const { id } = req.query || {};
-      const { orders, provider } = await fetchOrdersFromCloud(req);
+      const { id, include_deleted, includeDeleted } = req.query || {};
+      const shouldIncludeDeleted = include_deleted === "1" || include_deleted === "true" || includeDeleted === "1" || includeDeleted === "true";
+      const { orders: rawOrders, provider } = await fetchOrdersFromCloud(req);
+      const orders = shouldIncludeDeleted
+        ? rawOrders
+        : rawOrders.filter(o => o && !o.deleted_at && o.deleted !== true);
 
       if (id) {
         const cleanId = String(id).replace(/[#]/g, "").trim().toUpperCase();
@@ -952,6 +958,7 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
           error: "غير مصرح بالوصول. يلزم صلاحيات الإدارة لتعديل بيانات وحالة الطلبات."
         });
       }
+      const actor = getAdminActor(admin);
 
       let body = req.body;
       if (typeof body === "string") {
@@ -963,6 +970,55 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
       const safeId = sanitizePathId(rawId);
       if (!safeId) {
         return res.status(400).json({ success: false, error: "معرف الطلب غير صحيح أو مفقود." });
+      }
+
+      // O(1) Restore of a Soft-Deleted Order
+      if (req.query?.action === "restore" || body.action === "restore" || body.restore === true) {
+        const ordRes = await firebaseFetch(buildSafeRtdbPath("orders", safeId), { cache: "no-store" });
+        const existingOrd = ordRes.ok ? await ordRes.json() : null;
+        if (!existingOrd) {
+          return res.status(404).json({ success: false, error: "الطلب المطلوب استرجاعه غير موجود." });
+        }
+
+        const nowIso = new Date().toISOString();
+        const restorePatch = {
+          deleted_at: null,
+          deleted_by: null,
+          deleted: null,
+          restored_at: nowIso,
+          restored_by: actor,
+          updatedAt: Date.now()
+        };
+
+        assertSafeRtdbPayload(restorePatch, { allowNull: true });
+        const restoreRes = await firebaseFetch(buildSafeRtdbPath("orders", safeId), {
+          method: "PATCH",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(restorePatch)
+        });
+
+        if (!restoreRes.ok) {
+          return res.status(502).json({ success: false, error: "تعذر استرجاع الطلب المحذوف على السحابة." });
+        }
+
+        await bumpSyncMetadata("order_restore");
+        await recordAuditLog({
+          action: "order_restored",
+          entityType: "order",
+          entityId: safeId,
+          entityName: `طلب #${existingOrd.orderNumber || safeId}`,
+          actor,
+          details: `استرجاع الطلب المحذوف لطيفاً #${existingOrd.orderNumber || safeId}`
+        });
+        return res.status(200).json({
+          success: true,
+          restored: true,
+          id: safeId,
+          restored_at: nowIso,
+          restored_by: actor,
+          message: "تم استرجاع الطلب المحذوف لطيفاً بنجاح."
+        });
       }
 
       const patchTime = body.updatedAt || Date.now();
@@ -996,7 +1052,7 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
           : "الدفع نقدياً عند الاستلام — لم يتم التحصيل بعد";
         if (ps === "collected") {
           patchData.paidAt = patchTime;
-          patchData.collectedBy = admin.sub || "admin";
+          patchData.collectedBy = actor;
         }
       }
 
@@ -1016,11 +1072,26 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
       }
 
       await bumpSyncMetadata("order_status_patch");
+      if (patchData.status || patchData.paymentStatus) {
+        await recordAuditLog({
+          action: patchData.paymentStatus ? "order_payment_updated" : "order_status_updated",
+          entityType: "order",
+          entityId: safeId,
+          entityName: `طلب #${safeId}`,
+          actor,
+          details: [
+            patchData.status ? `تحديث الحالة إلى: ${patchData.status}` : "",
+            patchData.paymentStatus ? `تحديث التحصيل إلى: ${patchData.paymentStatus}` : ""
+          ].filter(Boolean).join(" • ")
+        });
+      }
       return res.status(200).json({ success: true, id: safeId, patch: patchData });
     }
 
     // -------------------------------------------------------------------------
-    // 4. DELETE: Remove Order Record (ADMIN ONLY & Empty-ID Protected)
+    // 4. DELETE: Strict 2-Layer Order Deletion Engine (ADMIN ONLY)
+    //    Layer 1: Financial & Fulfillment Guard (409 Conflict if paid/fulfilled/linked to sales)
+    //    Layer 2: Mandatory Soft Delete (deleted_at + deleted_by; NEVER Hard Delete)
     // -------------------------------------------------------------------------
     if (req.method === "DELETE") {
       const admin = verifyAdminRequest(req);
@@ -1028,6 +1099,16 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
         return res.status(401).json({
           success: false,
           error: "غير مصرح بالوصول. يلزم صلاحيات الإدارة لحذف الطلبات."
+        });
+      }
+      const actor = getAdminActor(admin);
+
+      const isForceHard = req.query?.force_hard === "1" || req.query?.force_hard === "true" || (req.body && req.body.forceHard === true);
+      if (isForceHard) {
+        return res.status(403).json({
+          success: false,
+          code: "HARD_DELETE_DISABLED",
+          error: "الحذف الفيزيائي النهائي (Hard Delete) للطلبات معطل تماماً لحماية السجلات المحاسبية والتدقيق."
         });
       }
 
@@ -1041,17 +1122,133 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
         return res.status(400).json({ success: false, error: "معرف الطلب غير صحيح ويحظر الحذف الجماعي لسجلات الطلبات." });
       }
 
-      const delRes = await firebaseFetch(buildSafeRtdbPath("orders", safeId), {
-        method: "DELETE",
-        cache: "no-store"
-      });
+      // 1. Fetch existing order & sales ledger in parallel
+      let existingOrder = null;
+      let linkedSalesCount = 0;
+      try {
+        const [orderRes, salesRes] = await Promise.all([
+          firebaseFetch(buildSafeRtdbPath("orders", safeId), { cache: "no-store", timeoutMs: 4000 }),
+          firebaseFetch(buildSafeRtdbPath("sales"), { cache: "no-store", timeoutMs: 4000 }).catch(() => null)
+        ]);
 
-      if (!delRes.ok) {
-        return res.status(502).json({ success: false, error: "تعذر حذف الطلب من السحابة." });
+        if (!orderRes.ok) {
+          return res.status(503).json({
+            success: false,
+            error: "تعذر التحقق من سجل الطلب وارتباطاته حالياً. تم إيقاف الحذف احترازياً (Fail-Closed)."
+          });
+        }
+        existingOrder = await orderRes.json();
+
+        if (salesRes && salesRes.ok) {
+          const salesData = await salesRes.json();
+          if (salesData && typeof salesData === "object") {
+            const list = Array.isArray(salesData) ? salesData : Object.values(salesData);
+            linkedSalesCount = list.filter(
+              s => s && (String(s.orderId) === safeId || String(s.order_id) === safeId)
+            ).length;
+          }
+        }
+      } catch (err) {
+        return res.status(503).json({
+          success: false,
+          error: "تعذر التحقق من ارتباطات الطلب في قاعدة البيانات حالياً. تم رفض الحذف احترازياً."
+        });
       }
 
-      await bumpSyncMetadata("order_delete");
-      return res.status(200).json({ success: true, deleted: safeId });
+      if (!existingOrder || typeof existingOrder !== "object") {
+        return res.status(404).json({ success: false, error: "الطلب المطلوب حذفه غير موجود." });
+      }
+
+      if (existingOrder.deleted_at || existingOrder.deleted === true) {
+        return res.status(409).json({
+          success: false,
+          alreadyDeleted: true,
+          deleted_at: existingOrder.deleted_at || null,
+          deleted_by: existingOrder.deleted_by || null,
+          error: "هذا الطلب محذوف لطيفاً بالفعل ومحفوظ في أرشيف قاعدة البيانات."
+        });
+      }
+
+      // 2. LAYER 1 GUARD: Reject deletion if order has financial/fulfillment relations
+      const orderStatus = String(existingOrder.status || "").trim().toLowerCase();
+      const paymentStatus = String(existingOrder.paymentStatus || "").trim().toLowerCase();
+      const protectedStatuses = new Set(["confirmed", "preparing", "processing", "packed", "shipped", "shipping", "delivered", "completed"]);
+      const isPaid = paymentStatus === "collected" || paymentStatus === "paid";
+      const isProtectedLifecycle = protectedStatuses.has(orderStatus);
+
+      const reasons = [];
+      if (isPaid) reasons.push("تم تحصيل قيمته المالية");
+      if (isProtectedLifecycle) reasons.push(`حالته التشغيلية محمية (${orderStatus})`);
+      if (linkedSalesCount > 0) reasons.push(`مرتبط بـ (${linkedSalesCount}) قيد مبيعات ومحاسبة`);
+
+      if (reasons.length > 0) {
+        const relations = {
+          paid: isPaid,
+          protectedStatus: isProtectedLifecycle ? orderStatus : null,
+          sales: linkedSalesCount,
+          hasRelations: true
+        };
+
+        await recordAuditLog({
+          action: "order_delete_blocked",
+          entityType: "order",
+          entityId: safeId,
+          entityName: `طلب #${existingOrder.orderNumber || safeId}`,
+          actor,
+          details: `تم رفض حذف الطلب #${existingOrder.orderNumber || safeId}: ${reasons.join("، ")}`,
+          meta: { status: orderStatus, paymentStatus, sales: linkedSalesCount }
+        });
+
+        return res.status(409).json({
+          success: false,
+          blocked: true,
+          code: "REFERENTIAL_INTEGRITY_BLOCKED",
+          error: `تم رفض حذف الطلب (الطبقة الأولى للحماية): لا يمكن حذف الطلب #${existingOrder.orderNumber || safeId} لأنه ${reasons.join(" و")}. الطلبات المؤكدة أو المحصلة أو المرتبطة بالمبيعات محمية بالكامل للحفاظ على الدقة المحاسبية.`,
+          relations
+        });
+      }
+
+      // 3. LAYER 2 PROTECTION: Mandatory Soft Delete (NEVER Hard Delete)
+      const nowIso = new Date().toISOString();
+      const softDeletePayload = {
+        deleted_at: nowIso,
+        deleted_by: actor,
+        updatedAt: Date.now()
+      };
+
+      assertSafeRtdbPayload(softDeletePayload);
+      const patchRes = await firebaseFetch(buildSafeRtdbPath("orders", safeId), {
+        method: "PATCH",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(softDeletePayload)
+      });
+
+      if (!patchRes.ok) {
+        return res.status(502).json({ success: false, error: "تعذر تنفيذ الحذف اللطيف للطلب على السحابة." });
+      }
+
+      await bumpSyncMetadata("order_soft_delete");
+      await recordAuditLog({
+        action: "order_soft_deleted",
+        entityType: "order",
+        entityId: safeId,
+        entityName: `طلب #${existingOrder.orderNumber || safeId}`,
+        actor,
+        details: `حذف لطيف (Soft Delete) للطلب #${existingOrder.orderNumber || safeId} (${existingOrder.customer?.name || "عميل"})`,
+        meta: { deleted_at: nowIso, deleted_by: actor }
+      });
+
+      return res.status(200).json({
+        success: true,
+        softDeleted: true,
+        hardDeleted: false,
+        id: safeId,
+        deleted: safeId,
+        deleted_at: nowIso,
+        deleted_by: actor,
+        message: "تم تنفيذ الحذف اللطيف (Soft Delete) للطلب بنجاح مع تسجيل التاريخ والمستخدم وحفظه في قاعدة البيانات."
+      });
     }
 
     // -------------------------------------------------------------------------
@@ -1088,6 +1285,19 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
         const safeId = sanitizePathId(o?.id);
         if (safeId) ordersMap[safeId] = o;
       });
+
+      // Preserve any existing soft-deleted orders so bulk sync never wipes audit records
+      try {
+        const { orders: existingOrders } = await fetchOrdersFromCloud(req);
+        for (const ex of existingOrders) {
+          if (ex && ex.id && (ex.deleted_at || ex.deleted === true)) {
+            const exId = sanitizePathId(String(ex.id));
+            if (exId && !ordersMap[exId]) {
+              ordersMap[exId] = ex;
+            }
+          }
+        }
+      } catch (e) {}
 
       assertSafeRtdbPayload(ordersMap);
       const putRes = await firebaseFetch(buildSafeRtdbPath("orders"), {

@@ -1092,7 +1092,7 @@
                   فحص صحة الـ SQL والتكامل المرجعي والـ Soft Delete
                 </h3>
                 <p style="font-size: 0.85rem; color: #94A3B8; margin: 0; line-height: 1.5;">
-                  تحقق فورياً وبشكل عملي من حالة محرك قاعدة البيانات، قيود منع الحذف الفيزيائي للقطع المرتبطة بطلبات ومبيعات، وحالة الحذف اللطيف (Soft Delete).
+                  تحقق فورياً وبشكل عملي من حالة محرك قاعدة البيانات، الطبقة الأولى لحماية التكامل المرجعي (رفض الحذف عند وجود ارتباطات)، والطبقة الثانية للحذف اللطيف الإلزامي (Soft Delete مع تسجيل التاريخ والمستخدم).
                 </p>
               </div>
               <button type="button" class="btn-primary" id="btnRunDbDiagnostics" data-action="run-db-diagnostics" style="background: linear-gradient(135deg, #6366F1, #4F46E5); color: #FFFFFF; font-weight: 800; border: none; padding: 0.75rem 1.35rem;">
@@ -1108,11 +1108,11 @@
                   <div id="diagEngine" style="font-size: 0.95rem; font-weight: 800; color: #38BDF8; margin-top: 0.25rem;">-</div>
                 </div>
                 <div style="background: rgba(255, 255, 255, 0.05); padding: 1rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
-                  <div style="font-size: 0.75rem; color: #94A3B8;">التكامل المرجعي (Foreign Keys)</div>
+                  <div style="font-size: 0.75rem; color: #94A3B8;">الطبقة 1: حماية الارتباطات (Guards)</div>
                   <div id="diagIntegrity" style="font-size: 0.95rem; font-weight: 800; color: #34D399; margin-top: 0.25rem;">-</div>
                 </div>
                 <div style="background: rgba(255, 255, 255, 0.05); padding: 1rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
-                  <div style="font-size: 0.75rem; color: #94A3B8;">نظام الـ Soft Delete</div>
+                  <div style="font-size: 0.75rem; color: #94A3B8;">الطبقة 2: الحذف اللطيف (Soft Delete)</div>
                   <div id="diagSoftDelete" style="font-size: 0.95rem; font-weight: 800; color: #FBBF24; margin-top: 0.25rem;">-</div>
                 </div>
                 <div style="background: rgba(255, 255, 255, 0.05); padding: 1rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
@@ -1135,7 +1135,7 @@
                   النسخة الاحتياطية اليومية للجهاز (.json Backup)
                 </h2>
                 <p style="font-size: 0.88rem; color: #94A3B8; max-width: 600px; line-height: 1.6; margin: 0;">
-                  تحميل ملف شامل يحتوي على كافة المنتجات، وسجل الطلبات، وإحصائيات المبيعات، والأقسام، والإعدادات. <strong>النظام يقوم تلقائياً بتنزيل نسخة اليوم إلى جهازك بمجرد فتح لوحة التحكم كل يوم</strong> لضمان حماية بياناتك 100%.
+                  تحميل يدوي عند الطلب لملف شامل يحتوي على المنتجات والطلبات والأقسام والإعدادات. <strong>يتم أخذ النسخ الاحتياطية يدوياً فقط (وليس تلقائياً أثناء التعديل أو الحذف)</strong> لضمان سرعة قاعدة البيانات واستقرارها تحت الضغط العالي.
                 </p>
                 <div style="font-size: 0.8rem; color: #E2E8F0; margin-top: 0.75rem;" id="adminLastDownloadInfo">
                   <i class="fas fa-clock"></i> <span>آخر تحميل تم تسجيله: </span><strong>لم يتم التحميل اليوم بعد</strong>
@@ -1202,7 +1202,7 @@
                   <span>نقاط الاسترجاع السريعة (Web Restore Points)</span>
                 </div>
                 <p style="font-size: 0.82rem; color: var(--text-muted); margin: 0.35rem 0 0;">
-                  يقوم النظام تلقائياً بإنشاء نقطة استرجاع قبل أي عملية حذف (لمنتج، لطلب، أو لقسم) بالإضافة لنقطة يومية تلقائية. عند استرجاع أي نقطة، يتم تطبيقها ومزامنتها سحابياً وفورياً مع كافة الأجهزة وهواتف العملاء بدقة شاملة.
+                  نقاط استرجاع يدوية يتم إنشاؤها عند الطلب فقط عبر الزر المجاور (تم إيقاف النسخ التلقائي وقت الحذف أو التعديل لحماية أداء قاعدة البيانات مع البيانات الضخمة). أما حماية العمليات اليومية فتتم عبر طبقتي حماية الارتباطات والحذف اللطيف (Soft Delete) في تبويب سجل التدقيق.
                 </p>
               </div>
 
@@ -1329,7 +1329,7 @@
                 إعادة ضبط المصنع الافتراضي (Factory Reset)
               </div>
               <div style="font-size: 0.82rem; color: #78350F; margin-top: 0.25rem;">
-                في حال حدوث أي خطأ جسيم، يمكنك إعادة الموقع لحالته الأصلية الافتراضية مع حفظ نقطة أمان تلقائية أولاً.
+                في حال حدوث أي خطأ جسيم، يمكنك إعادة الموقع لحالته الأصلية الافتراضية (يُنصح بتحميل نسخة احتياطية يدوية أولاً قبل التنفيذ).
               </div>
             </div>
 
@@ -1475,7 +1475,7 @@
                 <span>سجل التدقيق والنشاطات الإدارية</span>
               </h2>
               <p style="font-size: 0.85rem; color: var(--text-muted); margin-top: 0.25rem;">
-                توثيق زمني غير قابل للتلاعب لكافة العمليات الحساسة (تغيير الأسعار، تحديث المخزون، التحصيل النقدي، اعتماد التقييمات).
+                توثيق مركزي على الخادم لكافة العمليات الإدارية (إضافة المنتجات، التعديل، محاولات الحذف المرفوضة، الحذف اللطيف مع التاريخ واسم المستخدم، والاسترجاع).
               </p>
             </div>
             <button type="button" class="btn-secondary" style="font-size: 0.8rem; padding: 0.45rem 0.85rem;" data-action="refresh-audit-logs">
@@ -1483,18 +1483,47 @@
             </button>
           </div>
 
-          <div class="table-responsive">
+          <div class="table-responsive" style="margin-bottom: 2.25rem;">
             <table class="admin-table">
               <thead>
                 <tr>
                   <th>التوقيت والتاريخ</th>
                   <th>نوع الإجراء</th>
+                  <th>بواسطة (المستخدم)</th>
                   <th>تفاصيل العملية</th>
                   <th>كود السجل</th>
                 </tr>
               </thead>
               <tbody id="adminAuditLogsTableBody"></tbody>
             </table>
+          </div>
+
+          <div style="border-top: 1px solid var(--border-light); padding-top: 1.75rem;">
+            <div style="margin-bottom: 1rem;">
+              <span class="section-tag" style="background: rgba(239,68,68,0.1); color: #B91C1C; border: 1px solid rgba(239,68,68,0.2);">SOFT DELETE ARCHIVE</span>
+              <h3 style="font-size: 1.15rem; font-weight: 800; color: var(--text-main); margin-top: 0.35rem; display: flex; align-items: center; gap: 0.5rem;">
+                <i class="fas fa-box-archive" style="color: #DC2626;"></i>
+                <span>سجل العناصر المحذوفة لطيفاً (Soft-Deleted Records)</span>
+              </h3>
+              <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 0.25rem;">
+                جميع العناصر التي تم حذفها بعد اجتياز فحص الارتباطات تبقى محفوظة في قاعدة البيانات مع تاريخ الحذف وهوية المستخدم الذي قام بالحذف، مع إمكانية الاسترجاع الفوري.
+              </p>
+            </div>
+
+            <div class="table-responsive">
+              <table class="admin-table">
+                <thead>
+                  <tr>
+                    <th>النوع</th>
+                    <th>العنصر والمعرّف</th>
+                    <th>تاريخ الحذف (deleted_at)</th>
+                    <th>حُذف بواسطة (deleted_by)</th>
+                    <th>استرجاع</th>
+                  </tr>
+                </thead>
+                <tbody id="adminSoftDeletedTableBody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
@@ -1572,9 +1601,9 @@
   <div class="toast-container" id="toastContainer"></div>
 
   
-  <script src="js/i18n.js?v=20.0" defer></script>
-  <script src="js/data.js?v=20.0" defer></script>
-  <script src="js/db.js?v=20.0" defer></script>
-  <script src="js/admin.js?v=20.0" defer></script>
+  <script src="js/i18n.js?v=21.0" defer></script>
+  <script src="js/data.js?v=21.0" defer></script>
+  <script src="js/db.js?v=21.0" defer></script>
+  <script src="js/admin.js?v=21.0" defer></script>
 </body>
 </html>

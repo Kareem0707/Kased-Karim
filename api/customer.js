@@ -634,7 +634,7 @@ async function customerHandler(req, res, { requestId, safeBody } = {}) {
       const customerEmail = (auth.email || "").trim().toLowerCase();
 
       const myOrders = allOrders.filter(o => {
-        if (!o || !o.id) return false;
+        if (!o || !o.id || o.deleted_at || o.deleted === true) return false;
         if (customerId && o.customerId && o.customerId === customerId) return true;
 
         if (isEmailVerified && customerEmail && customerEmail.length > 3) {

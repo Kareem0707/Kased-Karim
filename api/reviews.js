@@ -7,6 +7,8 @@ import { enforceRateLimit, getClientIp } from "../lib/rateLimit.js";
 import { verifyTurnstile, extractTurnstileToken } from "../lib/turnstile.js";
 import {
   verifyAdminRequest,
+  getAdminActor,
+  recordAuditLog,
   verifyCustomerRequest,
   sanitizePathId,
   firebaseFetch,
@@ -73,10 +75,11 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
       const allowed = await enforceRateLimit(req, res, "read");
       if (!allowed) return;
 
-      const { productId, all, status } = req.query || {};
+      const { productId, all, status, include_deleted, includeDeleted } = req.query || {};
+      const shouldIncludeDeleted = include_deleted === "1" || include_deleted === "true" || includeDeleted === "1" || includeDeleted === "true";
 
       // SUB-CASE A: ADMIN-ONLY REVIEWS MODERATION ACCESS (Axis 1: BFLA)
-      if (all === "1" || all === "true" || status) {
+      if (all === "1" || all === "true" || status || shouldIncludeDeleted) {
         const admin = verifyAdminRequest(req);
         if (!admin) {
           return res.status(401).json({
@@ -86,7 +89,9 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
         }
 
         const allReviews = await fetchAllReviewsFromCloud();
-        let filtered = allReviews;
+        let filtered = shouldIncludeDeleted
+          ? allReviews
+          : allReviews.filter(r => r && !r.deleted_at && r.deleted !== true);
 
         if (status && ["pending", "approved", "rejected"].includes(status)) {
           filtered = filtered.filter(r => r && r.status === status);
@@ -108,12 +113,12 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
         });
       }
 
-      // SUB-CASE B: PUBLIC STOREFRONT READ (Axis 4: Approved Only, Zero-PII)
+      // SUB-CASE B: PUBLIC STOREFRONT READ (Axis 4: Approved Only, Soft-Delete Excluded, Zero-PII)
       const allReviews = await fetchAllReviewsFromCloud();
       const safeProd = productId ? sanitizePathId(productId) : null;
 
       const approved = allReviews.filter(r => {
-        if (!r || r.status !== "approved") return false;
+        if (!r || r.deleted_at || r.deleted === true || r.status !== "approved") return false;
         if (safeProd && r.productId !== safeProd) return false;
         return true;
       });
@@ -265,6 +270,7 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
           error: "غير مصرح بالوصول. يلزم صلاحيات الإدارة العليا لمراجعة واعتماد التقييمات."
         });
       }
+      const actor = getAdminActor(admin);
 
       let body = req.body;
       if (typeof body === "string") {
@@ -276,7 +282,7 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
       }
       body = body || {};
 
-      const safeId = sanitizePathId(body.id);
+      const safeId = sanitizePathId(body.id || req.query?.id);
       if (!safeId) {
         return res.status(400).json({ success: false, error: "معرف التقييم غير صحيح أو مفقود." });
       }
@@ -284,6 +290,47 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
       const existingReview = await fetchReviewById(safeId);
       if (!existingReview) {
         return res.status(404).json({ success: false, error: "التقييم المطلوب غير موجود." });
+      }
+
+      // O(1) Restore of a Soft-Deleted Review
+      if (req.query?.action === "restore" || body.action === "restore" || body.restore === true) {
+        const nowIso = new Date().toISOString();
+        const restorePatch = {
+          deleted_at: null,
+          deleted_by: null,
+          deleted: null,
+          status: "pending",
+          approved: false,
+          restored_at: nowIso,
+          restored_by: actor,
+          updatedAt: Date.now()
+        };
+        assertSafeRtdbPayload(restorePatch, { allowNull: true });
+        const restoreRes = await firebaseFetch(buildSafeRtdbPath("reviews", safeId), {
+          method: "PATCH",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(restorePatch)
+        });
+        if (!restoreRes.ok) {
+          return res.status(502).json({ success: false, error: "تعذر استرجاع التقييم المحذوف على السحابة." });
+        }
+        await recordAuditLog({
+          action: "review_restored",
+          entityType: "review",
+          entityId: safeId,
+          entityName: `${existingReview.author || "عميل"} - ${existingReview.productName || ""}`,
+          actor,
+          details: `استرجاع التقييم المحذوف لطيفاً #${safeId} إلى حالة المراجعة`
+        });
+        return res.status(200).json({
+          success: true,
+          restored: true,
+          id: safeId,
+          restored_at: nowIso,
+          restored_by: actor,
+          message: "تم استرجاع التقييم المحذوف لطيفاً بنجاح."
+        });
       }
 
       // Update Moderation Status
@@ -300,7 +347,8 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
       }
 
       existingReview.moderatedAt = Date.now();
-      existingReview.moderatedBy = admin.sub || "admin";
+      existingReview.moderatedBy = actor;
+      existingReview.updatedAt = Date.now();
 
       assertSafeRtdbPayload(existingReview);
       const updateRes = await firebaseFetch(buildSafeRtdbPath("reviews", safeId), {
@@ -314,6 +362,15 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
         return res.status(502).json({ success: false, error: "تعذر تحديث حالة التقييم على السحابة." });
       }
 
+      await recordAuditLog({
+        action: "review_moderated",
+        entityType: "review",
+        entityId: safeId,
+        entityName: `${existingReview.author || "عميل"} (${existingReview.productName || ""})`,
+        actor,
+        details: `تعديل حالة التقييم #${safeId} إلى: ${existingReview.status}`
+      });
+
       return res.status(200).json({
         success: true,
         message: "تم تحديث حالة التقييم واعتماده بنجاح.",
@@ -322,7 +379,7 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
     }
 
     // -------------------------------------------------------------------------
-    // 4. DELETE: Remove Review (ADMIN ONLY & Empty-ID Protected) (Axis 1 & Axis 5)
+    // 4. DELETE: Strict Soft Delete for Reviews (ADMIN ONLY - NEVER Hard Delete)
     // -------------------------------------------------------------------------
     if (req.method === "DELETE") {
       const admin = verifyAdminRequest(req);
@@ -330,6 +387,16 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
         return res.status(401).json({
           success: false,
           error: "غير مصرح بالوصول. يلزم صلاحيات الإدارة لحذف التقييمات."
+        });
+      }
+      const actor = getAdminActor(admin);
+
+      const isForceHard = req.query?.force_hard === "1" || req.query?.force_hard === "true" || (req.body && req.body.forceHard === true);
+      if (isForceHard) {
+        return res.status(403).json({
+          success: false,
+          code: "HARD_DELETE_DISABLED",
+          error: "الحذف الفيزيائي النهائي (Hard Delete) معطل تماماً لحماية سجل التدقيق والبيانات."
         });
       }
 
@@ -350,18 +417,61 @@ async function reviewsHandler(req, res, { requestId, safeBody } = {}) {
         });
       }
 
-      const delRes = await firebaseFetch(buildSafeRtdbPath("reviews", safeId), {
-        method: "DELETE",
-        cache: "no-store"
+      const existingReview = await fetchReviewById(safeId);
+      if (!existingReview) {
+        return res.status(404).json({ success: false, error: "التقييم المطلوب حذفه غير موجود." });
+      }
+
+      if (existingReview.deleted_at || existingReview.deleted === true) {
+        return res.status(409).json({
+          success: false,
+          alreadyDeleted: true,
+          deleted_at: existingReview.deleted_at || null,
+          deleted_by: existingReview.deleted_by || null,
+          error: "هذا التقييم محذوف لطيفاً بالفعل ومحفوظ في قاعدة البيانات."
+        });
+      }
+
+      // Layer 2: Mandatory Soft Delete with timestamp & actor (NEVER hard delete)
+      const nowIso = new Date().toISOString();
+      const softDeletePayload = {
+        deleted_at: nowIso,
+        deleted_by: actor,
+        status: "rejected",
+        approved: false,
+        updatedAt: Date.now()
+      };
+
+      assertSafeRtdbPayload(softDeletePayload);
+      const patchRes = await firebaseFetch(buildSafeRtdbPath("reviews", safeId), {
+        method: "PATCH",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(softDeletePayload)
       });
 
-      if (!delRes.ok) {
-        return res.status(502).json({ success: false, error: "تعذر حذف التقييم من السحابة." });
+      if (!patchRes.ok) {
+        return res.status(502).json({ success: false, error: "تعذر تنفيذ الحذف اللطيف للتقييم على السحابة." });
       }
+
+      await recordAuditLog({
+        action: "review_soft_deleted",
+        entityType: "review",
+        entityId: safeId,
+        entityName: `${existingReview.author || "عميل"} (${existingReview.productName || ""})`,
+        actor,
+        details: `حذف لطيف (Soft Delete) للتقييم #${safeId} بتاريخ ${nowIso}`,
+        meta: { deleted_at: nowIso, deleted_by: actor }
+      });
 
       return res.status(200).json({
         success: true,
-        message: "تم حذف التقييم بنجاح."
+        softDeleted: true,
+        hardDeleted: false,
+        id: safeId,
+        deleted_at: nowIso,
+        deleted_by: actor,
+        message: "تم تنفيذ الحذف اللطيف (Soft Delete) للتقييم مع تسجيل التاريخ والمستخدم وحفظه في قاعدة البيانات."
       });
     }
 

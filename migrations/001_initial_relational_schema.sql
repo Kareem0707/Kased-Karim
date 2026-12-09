@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS categories (
     parent_id VARCHAR(64) REFERENCES categories(id) ON DELETE SET NULL,
     icon VARCHAR(100),
     sort_order INT DEFAULT 0,
+    active BOOLEAN DEFAULT TRUE,
+    deleted_at TIMESTAMPTZ DEFAULT NULL,
+    deleted_by VARCHAR(120) DEFAULT NULL,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -50,8 +53,9 @@ CREATE TABLE IF NOT EXISTS products (
     is_new BOOLEAN DEFAULT FALSE,
     is_bestseller BOOLEAN DEFAULT FALSE,
     status VARCHAR(30) DEFAULT 'published',
-    -- SOFT DELETE FIELD (قاعدة الحذف اللطيف الإلزامية)
+    -- SOFT DELETE FIELDS (قاعدة الحذف اللطيف الإلزامية مع تتبع التاريخ والمستخدم)
     deleted_at TIMESTAMPTZ DEFAULT NULL,
+    deleted_by VARCHAR(120) DEFAULT NULL,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -107,6 +111,8 @@ CREATE TABLE IF NOT EXISTS orders (
     status VARCHAR(50) DEFAULT 'pending',
     payment_method VARCHAR(50) DEFAULT 'cod',
     payment_status VARCHAR(50) DEFAULT 'unpaid',
+    deleted_at TIMESTAMPTZ DEFAULT NULL,
+    deleted_by VARCHAR(120) DEFAULT NULL,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -194,5 +200,33 @@ CREATE INDEX IF NOT EXISTS idx_pricelist_items_product_id
 
 CREATE INDEX IF NOT EXISTS idx_orders_status 
     ON orders (status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_orders_deleted_at
+    ON orders (deleted_at);
+
+CREATE INDEX IF NOT EXISTS idx_categories_deleted_at
+    ON categories (deleted_at);
+
+CREATE INDEX IF NOT EXISTS idx_products_category_id
+    ON products (category_id);
+
+-- 11. Persistent Administrative Audit Trail (سجل التدقيق والنشاطات الإدارية)
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id VARCHAR(64) PRIMARY KEY,
+    action VARCHAR(64) NOT NULL,
+    entity_type VARCHAR(40) NOT NULL,
+    entity_id VARCHAR(80),
+    entity_name VARCHAR(255),
+    actor VARCHAR(120) NOT NULL,
+    details TEXT,
+    meta JSONB DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
+    ON audit_logs (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_actor
+    ON audit_logs (actor, created_at DESC);
 
 COMMIT;

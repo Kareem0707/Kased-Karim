@@ -108,6 +108,9 @@ db.exec(`
     parent_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
     icon TEXT,
     sort_order INTEGER DEFAULT 0,
+    active INTEGER DEFAULT 1,
+    deleted_at TEXT DEFAULT NULL,
+    deleted_by TEXT DEFAULT NULL,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
   );
@@ -140,6 +143,7 @@ db.exec(`
     is_bestseller INTEGER DEFAULT 0,
     status TEXT DEFAULT 'published',
     deleted_at TEXT DEFAULT NULL,
+    deleted_by TEXT DEFAULT NULL,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
   );
@@ -189,6 +193,9 @@ db.exec(`
     total REAL NOT NULL,
     status TEXT DEFAULT 'pending',
     payment_method TEXT DEFAULT 'cod',
+    payment_status TEXT DEFAULT 'uncollected',
+    deleted_at TEXT DEFAULT NULL,
+    deleted_by TEXT DEFAULT NULL,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
   );
@@ -287,6 +294,39 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS reviews (
+    id TEXT PRIMARY KEY,
+    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    product_name TEXT,
+    customer_id TEXT,
+    author TEXT NOT NULL,
+    rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+    comment TEXT NOT NULL,
+    status TEXT DEFAULT 'pending',
+    approved INTEGER DEFAULT 0,
+    admin_reply TEXT DEFAULT '',
+    moderated_at INTEGER,
+    moderated_by TEXT,
+    deleted_at TEXT DEFAULT NULL,
+    deleted_by TEXT DEFAULT NULL,
+    timestamp INTEGER NOT NULL,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT,
+    entity_name TEXT,
+    actor TEXT NOT NULL,
+    details TEXT,
+    meta_json TEXT DEFAULT '{}',
+    timestamp INTEGER NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+  );
+
   CREATE INDEX IF NOT EXISTS idx_revoked_tokens_exp ON revoked_tokens(expires_at);
   CREATE INDEX IF NOT EXISTS idx_idempotency_created ON idempotency_locks(created_at);
   CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
@@ -295,31 +335,37 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_restore_points_time ON restore_points(timestamp DESC);
   CREATE INDEX IF NOT EXISTS idx_prod_deleted_at ON products(deleted_at);
   CREATE INDEX IF NOT EXISTS idx_prod_active ON products(active, deleted_at);
+  CREATE INDEX IF NOT EXISTS idx_prod_category ON products(category_id);
+  CREATE INDEX IF NOT EXISTS idx_reviews_product ON reviews(product_id, deleted_at);
+  CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp DESC);
   CREATE INDEX IF NOT EXISTS idx_order_items_product ON order_items(product_id);
   CREATE INDEX IF NOT EXISTS idx_sales_product ON sales(product_id);
+  CREATE INDEX IF NOT EXISTS idx_sales_order ON sales(order_id);
   CREATE INDEX IF NOT EXISTS idx_inventory_product ON inventory(product_id);
   CREATE INDEX IF NOT EXISTS idx_pricelist_product ON pricelist_items(product_id);
 `);
 
-// Safe migration for customer_id in existing database
-try {
-  db.exec("ALTER TABLE orders ADD COLUMN customer_id TEXT;");
-} catch (e) {}
-try {
-  db.exec("ALTER TABLE customers ADD COLUMN email_verified INTEGER DEFAULT 0;");
-} catch (e) {}
-try {
-  db.exec("ALTER TABLE customers ADD COLUMN verification_token_hash TEXT;");
-} catch (e) {}
-try {
-  db.exec("ALTER TABLE customers ADD COLUMN verification_code_hash TEXT;");
-} catch (e) {}
-try {
-  db.exec("ALTER TABLE customers ADD COLUMN verification_expires_at INTEGER;");
-} catch (e) {}
-try {
-  db.exec("ALTER TABLE customers ADD COLUMN verification_attempts INTEGER DEFAULT 0;");
-} catch (e) {}
+// Safe migrations for existing database columns (Soft Delete + Actor Audit)
+const safeAlterColumns = [
+  "ALTER TABLE orders ADD COLUMN customer_id TEXT;",
+  "ALTER TABLE orders ADD COLUMN payment_status TEXT DEFAULT 'uncollected';",
+  "ALTER TABLE orders ADD COLUMN deleted_at TEXT DEFAULT NULL;",
+  "ALTER TABLE orders ADD COLUMN deleted_by TEXT DEFAULT NULL;",
+  "ALTER TABLE products ADD COLUMN deleted_by TEXT DEFAULT NULL;",
+  "ALTER TABLE categories ADD COLUMN active INTEGER DEFAULT 1;",
+  "ALTER TABLE categories ADD COLUMN deleted_at TEXT DEFAULT NULL;",
+  "ALTER TABLE categories ADD COLUMN deleted_by TEXT DEFAULT NULL;",
+  "ALTER TABLE customers ADD COLUMN email_verified INTEGER DEFAULT 0;",
+  "ALTER TABLE customers ADD COLUMN verification_token_hash TEXT;",
+  "ALTER TABLE customers ADD COLUMN verification_code_hash TEXT;",
+  "ALTER TABLE customers ADD COLUMN verification_expires_at INTEGER;",
+  "ALTER TABLE customers ADD COLUMN verification_attempts INTEGER DEFAULT 0;"
+];
+for (const sql of safeAlterColumns) {
+  try { db.exec(sql); } catch (e) {}
+}
+try { db.exec("CREATE INDEX IF NOT EXISTS idx_orders_deleted_at ON orders(deleted_at);"); } catch (e) {}
+try { db.exec("CREATE INDEX IF NOT EXISTS idx_categories_deleted_at ON categories(deleted_at);"); } catch (e) {}
 
 // Seed initial showroom categories if table is empty
 const catCount = db.prepare("SELECT COUNT(*) as count FROM categories").get().count;
@@ -378,20 +424,76 @@ if (prodCount === 0) {
 }
 
 // =============================================================================
-// 2. REFERENTIAL INTEGRITY & SOFT-DELETE VERIFIER
+// 2. LAYER 1 REFERENTIAL INTEGRITY GUARDS & AUDIT LOGGING HELPERS
 // =============================================================================
+function getAdminActorSql(admin) {
+  if (!admin || typeof admin !== "object") return "executive-admin";
+  const candidate = admin.email || admin.username || admin.name || admin.sub || "executive-admin";
+  return String(candidate).replace(/[<>]/g, "").trim().slice(0, 100) || "executive-admin";
+}
+
+function recordAuditLogSql({ action, entityType = "system", entityId = "", entityName = "", actor = "executive-admin", details = "", meta = {} }) {
+  try {
+    const now = Date.now();
+    const id = `AUD-${now}-${crypto.randomBytes(4).toString("hex")}`;
+    db.prepare(`
+      INSERT INTO audit_logs (id, action, entity_type, entity_id, entity_name, actor, details, meta_json, timestamp)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      String(action || "unknown").slice(0, 64),
+      String(entityType || "system").slice(0, 40),
+      String(entityId || "").slice(0, 80),
+      String(entityName || "").slice(0, 200),
+      String(actor || "executive-admin").slice(0, 120),
+      String(details || "").slice(0, 400),
+      JSON.stringify(meta || {}),
+      now
+    );
+    return id;
+  } catch (e) {
+    return null;
+  }
+}
+
 function checkProductRelations(productId) {
   const orderCount = db.prepare("SELECT COUNT(*) as c FROM order_items WHERE product_id = ?").get(productId).c;
   const salesCount = db.prepare("SELECT COUNT(*) as c FROM sales WHERE product_id = ?").get(productId).c;
-  const invCount = db.prepare("SELECT COUNT(*) as c FROM inventory WHERE product_id = ? AND quantity_on_hand > 0").get(productId).c;
+  const invReservedCount = db.prepare("SELECT COUNT(*) as c FROM inventory WHERE product_id = ? AND quantity_reserved > 0").get(productId).c;
   const priceCount = db.prepare("SELECT COUNT(*) as c FROM pricelist_items WHERE product_id = ?").get(productId).c;
+  const reviewsCount = db.prepare("SELECT COUNT(*) as c FROM reviews WHERE product_id = ? AND deleted_at IS NULL").get(productId).c;
 
   return {
     orders: orderCount,
     sales: salesCount,
-    inventory: invCount,
+    inventory: invReservedCount,
     pricelists: priceCount,
-    hasRelations: (orderCount > 0 || salesCount > 0 || invCount > 0 || priceCount > 0)
+    reviews: reviewsCount,
+    hasRelations: (orderCount > 0 || salesCount > 0 || invReservedCount > 0 || priceCount > 0 || reviewsCount > 0)
+  };
+}
+
+function formatSqlProductRelations(rel) {
+  const parts = [];
+  if (rel.orders > 0) parts.push(`الطلبات (${rel.orders})`);
+  if (rel.sales > 0) parts.push(`المبيعات (${rel.sales})`);
+  if (rel.inventory > 0) parts.push(`المخزون المحجوز (${rel.inventory})`);
+  if (rel.pricelists > 0) parts.push(`قوائم الأسعار (${rel.pricelists})`);
+  if (rel.reviews > 0) parts.push(`تقييمات العملاء (${rel.reviews})`);
+  return parts.join("، ");
+}
+
+function checkCategoryRelations(catId) {
+  const activeProducts = db.prepare("SELECT COUNT(*) as c FROM products WHERE category_id = ? AND deleted_at IS NULL").get(catId).c;
+  const historicalProducts = db.prepare("SELECT COUNT(*) as c FROM products WHERE category_id = ? AND deleted_at IS NOT NULL").get(catId).c;
+  const subcategories = db.prepare("SELECT COUNT(*) as c FROM categories WHERE parent_id = ? AND deleted_at IS NULL").get(catId).c;
+  const totalProducts = activeProducts + historicalProducts;
+  return {
+    products: totalProducts,
+    activeProducts,
+    historicalProducts,
+    subcategories,
+    hasRelations: (totalProducts > 0 || subcategories > 0)
   };
 }
 
@@ -762,21 +864,34 @@ const server = http.createServer(async (req, res) => {
     // Privileged Diagnostics & Statistics (Admin Only)
     const activeProducts = db.prepare("SELECT COUNT(*) as c FROM products WHERE deleted_at IS NULL").get().c;
     const softDeletedProducts = db.prepare("SELECT COUNT(*) as c FROM products WHERE deleted_at IS NOT NULL").get().c;
-    const ordersCount = db.prepare("SELECT COUNT(*) as c FROM orders").get().c;
+    const activeOrders = db.prepare("SELECT COUNT(*) as c FROM orders WHERE deleted_at IS NULL").get().c;
+    const softDeletedOrders = db.prepare("SELECT COUNT(*) as c FROM orders WHERE deleted_at IS NOT NULL").get().c;
+    const activeCategories = db.prepare("SELECT COUNT(*) as c FROM categories WHERE deleted_at IS NULL").get().c;
+    const softDeletedCategories = db.prepare("SELECT COUNT(*) as c FROM categories WHERE deleted_at IS NOT NULL").get().c;
+    const activeReviews = db.prepare("SELECT COUNT(*) as c FROM reviews WHERE deleted_at IS NULL").get().c;
+    const softDeletedReviews = db.prepare("SELECT COUNT(*) as c FROM reviews WHERE deleted_at IS NOT NULL").get().c;
     const salesCount = db.prepare("SELECT COUNT(*) as c FROM sales").get().c;
     const inventoryCount = db.prepare("SELECT COUNT(*) as c FROM inventory").get().c;
 
     return sendJson(res, 200, {
       status: "healthy",
+      ok: true,
       database: "relational-sql",
-      engine: "sqlite-native-wal",
+      engine: "sqlite-native-wal (2-Layer Guard + Soft Delete)",
       storage: DB_FILE,
-      referentialIntegrity: "ENFORCED (FOREIGN KEYS ON)",
-      softDeleteStatus: "ACTIVE",
+      referentialIntegrity: "Layer 1 Guard Active (ON DELETE RESTRICT + 409 Reject)",
+      softDeleteStatus: "Layer 2 Mandatory Soft Delete (deleted_at + deleted_by, Zero Hard Delete)",
+      autoBackupOnAction: false,
       stats: {
         products_active: activeProducts,
         products_soft_deleted: softDeletedProducts,
-        orders_count: ordersCount,
+        orders_count: activeOrders,
+        orders_active: activeOrders,
+        orders_soft_deleted: softDeletedOrders,
+        categories_active: activeCategories,
+        categories_soft_deleted: softDeletedCategories,
+        reviews_active: activeReviews,
+        reviews_soft_deleted: softDeletedReviews,
         sales_count: salesCount,
         inventory_records: inventoryCount
       },
@@ -860,7 +975,15 @@ const server = http.createServer(async (req, res) => {
         }
 
         // OTP Verified & Atomically Burned: Issue 2-hour Admin Token
-        const token = signHmacJwt({ sub: "executive-admin", role: "admin", ip: clientIp, verified2FA: true }, ADMIN_JWT_SECRET, 7200);
+        const primaryAdminEmail = ADMIN_2FA_EMAILS[0] || "";
+        const token = signHmacJwt({
+          sub: "executive-admin",
+          name: "Kased Karim Admin",
+          ...(primaryAdminEmail ? { email: primaryAdminEmail } : {}),
+          role: "admin",
+          ip: clientIp,
+          verified2FA: true
+        }, ADMIN_JWT_SECRET, 7200);
         applySecurityHeaders(res);
         res.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8",
@@ -1026,9 +1149,10 @@ const server = http.createServer(async (req, res) => {
     if (!admin) {
       return sendError(res, 401, "غير مصرح بالوصول. يلزم توفير صلاحيات الإدارة العليا لتعديل أو حذف أو إضافة عناصر الكتالوج.");
     }
+    const actor = getAdminActorSql(admin);
 
-    // 2. PATCH / RESTORE: Update Product or Restore Soft-Deleted Product (ADMIN ONLY)
-    if (method === "PATCH" || (method === "POST" && parsedUrl.searchParams.get("action") === "restore")) {
+    // 2. PATCH / PUT / RESTORE: Update Product or Restore Soft-Deleted Product (ADMIN ONLY)
+    if (method === "PATCH" || method === "PUT" || (method === "POST" && parsedUrl.searchParams.get("action") === "restore")) {
       const body = await parseBody(req);
       const rawId = parsedUrl.searchParams.get("id") || body.id;
       if (!rawId) {
@@ -1037,19 +1161,35 @@ const server = http.createServer(async (req, res) => {
 
       // Restore Soft-Deleted Product
       if (parsedUrl.searchParams.get("action") === "restore" || body.action === "restore" || body.restore === true) {
-        db.prepare("UPDATE products SET deleted_at = NULL, active = 1, status = 'published', updated_at = datetime('now') WHERE id = ?")
-          .run(rawId);
+        const existingProd = db.prepare("SELECT id, name FROM products WHERE id = ?").get(rawId);
+        if (!existingProd) {
+          return sendError(res, 404, "المنتج المطلوب استرجاعه غير موجود.");
+        }
+        const nowIso = new Date().toISOString();
+        db.prepare("UPDATE products SET deleted_at = NULL, deleted_by = NULL, active = 1, status = 'published', updated_at = ? WHERE id = ?")
+          .run(nowIso, rawId);
+
+        recordAuditLogSql({
+          action: "product_restored",
+          entityType: "product",
+          entityId: rawId,
+          entityName: existingProd.name || rawId,
+          actor,
+          details: `استرجاع المنتج المحذوف لطيفاً "${existingProd.name || rawId}"`
+        });
 
         return sendJson(res, 200, {
           success: true,
           restored: true,
           id: rawId,
+          restored_at: nowIso,
+          restored_by: actor,
           message: "تم استرجاع المنتج المحذوف بنجاح، وعاد للظهور فوراً في المتجر والكتالوج بكافة بياناته."
         });
       }
 
       // Anti-Mass-Assignment: Reject any attempts to tamper with protected metadata
-      const forbiddenMassKeys = ["deleted_at", "created_at", "sku"];
+      const forbiddenMassKeys = ["deleted_at", "deleted_by", "created_at", "sku"];
       for (const fk of forbiddenMassKeys) {
         if (body[fk] !== undefined) {
           return sendError(res, 400, `لا يمكن تعديل الحقل المحمي '${fk}' عبر هذه الواجهة (Mass Assignment Blocked).`);
@@ -1099,6 +1239,15 @@ const server = http.createServer(async (req, res) => {
           db.prepare("UPDATE products SET image = '' WHERE id = ?").run(rawId);
         }
       }
+
+      recordAuditLogSql({
+        action: "product_updated",
+        entityType: "product",
+        entityId: rawId,
+        entityName: body.name ? String(body.name).slice(0, 150) : rawId,
+        actor,
+        details: `تحديث بيانات المنتج (${rawId})`
+      });
 
       return sendJson(res, 200, { success: true, id: rawId, message: "تم تحديث بيانات المنتج بنجاح." });
     }
@@ -1182,13 +1331,33 @@ const server = http.createServer(async (req, res) => {
       db.prepare("INSERT OR REPLACE INTO inventory (id, product_id, warehouse_name, quantity_on_hand) VALUES (?, ?, ?, ?)")
         .run(`inv_${id}`, id, "المستودع الرئيسي - الشيخ زايد", rawStock);
 
+      recordAuditLogSql({
+        action: "product_created",
+        entityType: "product",
+        entityId: id,
+        entityName: String(body.name).slice(0, 150),
+        actor,
+        details: `إضافة منتج جديد "${String(body.name).slice(0, 150)}" بسعر ${pPrice} ج.م ومخزون ${rawStock}`,
+        meta: { price: pPrice, stock: rawStock }
+      });
+
       return sendJson(res, 201, { success: true, message: "تم إنشاء المنتج بنجاح في قاعدة البيانات العلائقية.", id });
     }
 
-    // 4. DELETE: Safe Deletion Engine (ADMIN ONLY)
+    // 4. DELETE: Strict 2-Layer Protection Engine (ADMIN ONLY)
+    //    Layer 1: Referential Integrity Guard (409 Conflict if ANY relation exists)
+    //    Layer 2: Mandatory Soft Delete (deleted_at + deleted_by; NEVER Hard Delete)
     if (method === "DELETE") {
       const rawId = parsedUrl.searchParams.get("id");
-      const isForceHard = parsedUrl.searchParams.get("force_hard") === "1";
+      const isForceHard = parsedUrl.searchParams.get("force_hard") === "1" || parsedUrl.searchParams.get("force_hard") === "true";
+
+      if (isForceHard) {
+        return sendJson(res, 403, {
+          success: false,
+          code: "HARD_DELETE_DISABLED",
+          error: "الحذف الفيزيائي النهائي (Hard Delete) معطل تماماً لحماية البيانات وسجل التدقيق. جميع عمليات الحذف المسموحة تتم بنظام الحذف اللطيف (Soft Delete) فقط."
+        });
+      }
 
       if (!rawId) {
         return sendError(res, 400, "معرف المنتج مطلوب لإجراء الحذف.");
@@ -1199,54 +1368,62 @@ const server = http.createServer(async (req, res) => {
         return sendError(res, 404, "المنتج غير موجود.");
       }
 
-      // Referential Integrity Check across Orders, Sales, Inventory, and Pricelists
+      if (existing.deleted_at) {
+        return sendJson(res, 409, {
+          success: false,
+          alreadyDeleted: true,
+          deleted_at: existing.deleted_at,
+          deleted_by: existing.deleted_by || null,
+          error: "هذا المنتج محذوف لطيفاً بالفعل ومحفوظ في قاعدة البيانات."
+        });
+      }
+
+      // LAYER 1 PROTECTION: Referential Integrity Guard
       const relations = checkProductRelations(rawId);
-      const nowIso = new Date().toISOString();
-
       if (relations.hasRelations) {
-        if (isForceHard) {
-          return sendJson(res, 409, {
-            success: false,
-            error: "لا يمكن الحذف النهائي (Hard Delete) لهذا المنتج لوجود سجلات مرتبطة به في (الطلبات، المبيعات، المخزون، أو قوائم الأسعار). تم الحفاظ على تكامل البيانات المحاسبية.",
-            relations
-          });
-        }
+        const linkedSummary = formatSqlProductRelations(relations);
+        recordAuditLogSql({
+          action: "product_delete_blocked",
+          entityType: "product",
+          entityId: rawId,
+          entityName: existing.name || rawId,
+          actor,
+          details: `تم رفض حذف المنتج "${existing.name || rawId}" لوجود ارتباطات في: ${linkedSummary}`,
+          meta: relations
+        });
 
-        // Apply Soft Delete
-        db.prepare("UPDATE products SET deleted_at = ?, active = 0, status = 'archived', updated_at = ? WHERE id = ?")
-          .run(nowIso, nowIso, rawId);
-
-        return sendJson(res, 200, {
-          success: true,
-          softDeleted: true,
-          id: rawId,
-          deleted_at: nowIso,
-          message: "تم تنفيذ الحذف اللطيف (Soft Delete) بنجاح. المنتج محفوظ تاريخياً ومحاسبياً وتم استثناؤه من المتجر.",
+        return sendJson(res, 409, {
+          success: false,
+          blocked: true,
+          code: "REFERENTIAL_INTEGRITY_BLOCKED",
+          error: `تم رفض عملية الحذف (الطبقة الأولى للحماية): لا يمكن حذف هذا المنتج لوجود ارتباطات مسجلة له في: ${linkedSummary}. تم الحفاظ على المنتج كما هو دون تعديل لتفادي كسر التكامل المرجعي.`,
           relations
         });
       }
 
-      if (isForceHard) {
-        db.prepare("DELETE FROM inventory WHERE product_id = ?").run(rawId);
-        db.prepare("DELETE FROM products WHERE id = ?").run(rawId);
+      // LAYER 2 PROTECTION: Mandatory Soft Delete (NO Hard Delete Even When Unlinked!)
+      const nowIso = new Date().toISOString();
+      db.prepare("UPDATE products SET deleted_at = ?, deleted_by = ?, active = 0, status = 'archived', updated_at = ? WHERE id = ?")
+        .run(nowIso, actor, nowIso, rawId);
 
-        return sendJson(res, 200, {
-          success: true,
-          hardDeleted: true,
-          id: rawId,
-          message: "تم حذف المنتج نهائياً من قاعدة البيانات (Hard Delete) لعدم وجود أي ارتباطات له."
-        });
-      }
-
-      db.prepare("UPDATE products SET deleted_at = ?, active = 0, status = 'archived', updated_at = ? WHERE id = ?")
-        .run(nowIso, nowIso, rawId);
+      recordAuditLogSql({
+        action: "product_soft_deleted",
+        entityType: "product",
+        entityId: rawId,
+        entityName: existing.name || rawId,
+        actor,
+        details: `حذف لطيف (Soft Delete) للمنتج "${existing.name || rawId}" بعد التأكد من عدم وجود ارتباطات (تاريخ الحذف: ${nowIso})`,
+        meta: { deleted_at: nowIso, deleted_by: actor }
+      });
 
       return sendJson(res, 200, {
         success: true,
         softDeleted: true,
+        hardDeleted: false,
         id: rawId,
         deleted_at: nowIso,
-        message: "تم تنفيذ الحذف اللطيف (Soft Delete) بنجاح. تم حفظ المنتج وأرشفته مع إخفائه من المتجر."
+        deleted_by: actor,
+        message: "تم تنفيذ الحذف اللطيف (Soft Delete) بنجاح بعد التأكد من عدم وجود ارتباطات. تم تسجيل تاريخ الحذف والمستخدم وحفظ السجل في قاعدة البيانات مع إخفائه من المتجر."
       });
     }
   }
@@ -1279,10 +1456,10 @@ const server = http.createServer(async (req, res) => {
         let query;
         let params;
         if (isEmailVerified && custEmail) {
-          query = "SELECT id, order_number, subtotal, delivery_fee, total, status, created_at FROM orders WHERE customer_id = ? OR (LOWER(customer_email) = ? AND customer_email IS NOT NULL) ORDER BY created_at DESC";
+          query = "SELECT id, order_number, subtotal, delivery_fee, total, status, created_at FROM orders WHERE deleted_at IS NULL AND (customer_id = ? OR (LOWER(customer_email) = ? AND customer_email IS NOT NULL)) ORDER BY created_at DESC";
           params = [custRecord.id, custEmail];
         } else {
-          query = "SELECT id, order_number, subtotal, delivery_fee, total, status, created_at FROM orders WHERE customer_id = ? ORDER BY created_at DESC";
+          query = "SELECT id, order_number, subtotal, delivery_fee, total, status, created_at FROM orders WHERE deleted_at IS NULL AND customer_id = ? ORDER BY created_at DESC";
           params = [custRecord.id];
         }
 
@@ -1296,7 +1473,10 @@ const server = http.createServer(async (req, res) => {
         return sendError(res, 401, "غير مصرح بالوصول. استعراض كافة سجلات الطلبات يتطلب صلاحيات الإدارة العليا.");
       }
 
-      const orders = db.prepare("SELECT * FROM orders ORDER BY created_at DESC").all();
+      const includeDeleted = parsedUrl.searchParams.get("include_deleted") === "1" || parsedUrl.searchParams.get("includeDeleted") === "1";
+      const orders = includeDeleted
+        ? db.prepare("SELECT * FROM orders ORDER BY created_at DESC").all()
+        : db.prepare("SELECT * FROM orders WHERE deleted_at IS NULL ORDER BY created_at DESC").all();
       return sendJson(res, 200, { success: true, count: orders.length, orders });
     }
 
@@ -1620,28 +1800,145 @@ const server = http.createServer(async (req, res) => {
     if (!admin) {
       return sendError(res, 401, "غير مصرح بالوصول. إدارة حالة وسجلات الطلبات تتطلب صلاحيات الإدارة العليا.");
     }
+    const actor = getAdminActorSql(admin);
 
     if (method === "PATCH") {
       const body = await parseBody(req);
       const rawId = parsedUrl.searchParams.get("id") || body.id;
       if (!rawId) return sendError(res, 400, "معرف الطلب مطلوب.");
 
+      // O(1) Restore of a Soft-Deleted Order
+      if (parsedUrl.searchParams.get("action") === "restore" || body.action === "restore" || body.restore === true) {
+        const existingOrd = db.prepare("SELECT id, order_number FROM orders WHERE id = ?").get(rawId);
+        if (!existingOrd) return sendError(res, 404, "الطلب المطلوب استرجاعه غير موجود.");
+        const nowIso = new Date().toISOString();
+        db.prepare("UPDATE orders SET deleted_at = NULL, deleted_by = NULL, updated_at = ? WHERE id = ?").run(nowIso, rawId);
+        recordAuditLogSql({
+          action: "order_restored",
+          entityType: "order",
+          entityId: rawId,
+          entityName: `طلب #${existingOrd.order_number || rawId}`,
+          actor,
+          details: `استرجاع الطلب المحذوف لطيفاً #${existingOrd.order_number || rawId}`
+        });
+        return sendJson(res, 200, { success: true, restored: true, id: rawId, message: "تم استرجاع الطلب المحذوف لطيفاً بنجاح." });
+      }
+
       if (body.status) {
-        const allowedStatuses = ["pending", "confirmed", "processing", "shipping", "delivered", "completed", "cancelled"];
+        const allowedStatuses = ["received", "pending", "confirmed", "preparing", "processing", "packed", "shipped", "shipping", "delivered", "completed", "cancelled", "failed"];
         const sanitizedStatus = String(body.status).toLowerCase().trim();
         if (!allowedStatuses.includes(sanitizedStatus)) {
           return sendError(res, 400, "حالة الطلب غير صالحة. الحالات المعتمدة: " + allowedStatuses.join(", "));
         }
         db.prepare("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?").run(sanitizedStatus, rawId);
+        recordAuditLogSql({
+          action: "order_status_updated",
+          entityType: "order",
+          entityId: rawId,
+          entityName: `طلب #${rawId}`,
+          actor,
+          details: `تحديث حالة الطلب #${rawId} إلى: ${sanitizedStatus}`
+        });
+      }
+      if (body.paymentStatus !== undefined) {
+        const ps = String(body.paymentStatus).trim().toLowerCase();
+        db.prepare("UPDATE orders SET payment_status = ?, updated_at = datetime('now') WHERE id = ?").run(ps, rawId);
+        recordAuditLogSql({
+          action: "order_payment_updated",
+          entityType: "order",
+          entityId: rawId,
+          entityName: `طلب #${rawId}`,
+          actor,
+          details: `تحديث حالة التحصيل للطلب #${rawId} إلى: ${ps}`
+        });
       }
       return sendJson(res, 200, { success: true, message: "تم تحديث حالة الطلب بنجاح." });
     }
 
     if (method === "DELETE") {
+      const isForceHard = parsedUrl.searchParams.get("force_hard") === "1" || parsedUrl.searchParams.get("force_hard") === "true";
+      if (isForceHard) {
+        return sendJson(res, 403, {
+          success: false,
+          code: "HARD_DELETE_DISABLED",
+          error: "الحذف الفيزيائي النهائي (Hard Delete) للطلبات معطل تماماً لحماية السجلات المحاسبية والتدقيق."
+        });
+      }
+
       const rawId = parsedUrl.searchParams.get("id");
       if (!rawId) return sendError(res, 400, "معرف الطلب مطلوب للحذف.");
-      db.prepare("DELETE FROM orders WHERE id = ?").run(rawId);
-      return sendJson(res, 200, { success: true, message: "تم حذف الطلب بنجاح." });
+
+      const existingOrder = db.prepare("SELECT * FROM orders WHERE id = ?").get(rawId);
+      if (!existingOrder) return sendError(res, 404, "الطلب المطلوب حذفه غير موجود.");
+
+      if (existingOrder.deleted_at) {
+        return sendJson(res, 409, {
+          success: false,
+          alreadyDeleted: true,
+          deleted_at: existingOrder.deleted_at,
+          deleted_by: existingOrder.deleted_by || null,
+          error: "هذا الطلب محذوف لطيفاً بالفعل ومحفوظ في قاعدة البيانات."
+        });
+      }
+
+      // LAYER 1 GUARD: Financial & Fulfillment Protection
+      const orderStatus = String(existingOrder.status || "").trim().toLowerCase();
+      const paymentStatus = String(existingOrder.payment_status || "").trim().toLowerCase();
+      const protectedStatuses = new Set(["confirmed", "preparing", "processing", "packed", "shipped", "shipping", "delivered", "completed"]);
+      const isPaid = paymentStatus === "collected" || paymentStatus === "paid";
+      const isProtectedLifecycle = protectedStatuses.has(orderStatus);
+      const salesCount = db.prepare("SELECT COUNT(*) as c FROM sales WHERE order_id = ?").get(rawId).c;
+      const hasSettledSales = salesCount > 0 && !["pending", "received", "cancelled", "failed"].includes(orderStatus);
+
+      const reasons = [];
+      if (isPaid) reasons.push("تم تحصيل قيمته المالية");
+      if (isProtectedLifecycle) reasons.push(`حالته التشغيلية محمية (${orderStatus})`);
+      if (hasSettledSales) reasons.push(`مرتبط بـ (${salesCount}) قيد مبيعات`);
+
+      if (reasons.length > 0) {
+        const relations = { paid: isPaid, protectedStatus: isProtectedLifecycle ? orderStatus : null, sales: hasSettledSales ? salesCount : 0, hasRelations: true };
+        recordAuditLogSql({
+          action: "order_delete_blocked",
+          entityType: "order",
+          entityId: rawId,
+          entityName: `طلب #${existingOrder.order_number || rawId}`,
+          actor,
+          details: `تم رفض حذف الطلب #${existingOrder.order_number || rawId}: ${reasons.join("، ")}`,
+          meta: relations
+        });
+        return sendJson(res, 409, {
+          success: false,
+          blocked: true,
+          code: "REFERENTIAL_INTEGRITY_BLOCKED",
+          error: `تم رفض حذف الطلب (الطبقة الأولى للحماية): لا يمكن حذف الطلب #${existingOrder.order_number || rawId} لأنه ${reasons.join(" و")}.`,
+          relations
+        });
+      }
+
+      // LAYER 2 PROTECTION: Mandatory Soft Delete (NEVER Hard Delete)
+      const nowIso = new Date().toISOString();
+      db.prepare("UPDATE orders SET deleted_at = ?, deleted_by = ?, updated_at = ? WHERE id = ?").run(nowIso, actor, nowIso, rawId);
+
+      recordAuditLogSql({
+        action: "order_soft_deleted",
+        entityType: "order",
+        entityId: rawId,
+        entityName: `طلب #${existingOrder.order_number || rawId}`,
+        actor,
+        details: `حذف لطيف (Soft Delete) للطلب #${existingOrder.order_number || rawId} بتاريخ ${nowIso}`,
+        meta: { deleted_at: nowIso, deleted_by: actor }
+      });
+
+      return sendJson(res, 200, {
+        success: true,
+        softDeleted: true,
+        hardDeleted: false,
+        id: rawId,
+        deleted: rawId,
+        deleted_at: nowIso,
+        deleted_by: actor,
+        message: "تم تنفيذ الحذف اللطيف (Soft Delete) للطلب بنجاح مع تسجيل التاريخ والمستخدم وحفظه في قاعدة البيانات."
+      });
     }
   }
 
@@ -1665,7 +1962,7 @@ const server = http.createServer(async (req, res) => {
       return sendError(res, 400, "يرجى إدخال رقم الطلب ورقم الهاتف المسجل.");
     }
 
-    const order = db.prepare("SELECT * FROM orders WHERE UPPER(id) = ? OR UPPER(order_number) = ?").get(orderId, orderId);
+    const order = db.prepare("SELECT * FROM orders WHERE deleted_at IS NULL AND (UPPER(id) = ? OR UPPER(order_number) = ?)").get(orderId, orderId);
 
     // Verify phone in constant time
     let isMatch = false;
@@ -1713,7 +2010,11 @@ const server = http.createServer(async (req, res) => {
   // ---------------------------------------------------------------------------
   if (pathname === "/api/settings") {
     if (method === "GET" || method === "HEAD") {
-      const categories = db.prepare("SELECT id, name, en_name as nameEn, icon, slug FROM categories ORDER BY sort_order ASC").all();
+      const admin = assertAdminAuthorized(req);
+      const includeDeleted = Boolean(admin) && (parsedUrl.searchParams.get("include_deleted") === "1" || parsedUrl.searchParams.get("includeDeleted") === "1");
+      const categories = includeDeleted
+        ? db.prepare("SELECT id, name, en_name as nameEn, parent_id as parentId, icon, slug, active, deleted_at, deleted_by FROM categories ORDER BY sort_order ASC").all()
+        : db.prepare("SELECT id, name, en_name as nameEn, parent_id as parentId, icon, slug FROM categories WHERE deleted_at IS NULL ORDER BY sort_order ASC").all();
       return sendJson(res, 200, {
         success: true,
         categories,
@@ -1729,23 +2030,358 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // Mutating settings requires Admin authorization
+    // Mutating settings/categories requires Admin authorization
     const admin = assertAdminAuthorized(req);
     if (!admin) {
       return sendError(res, 401, "غير مصرح. تعديل إعدادات المعرض مقصور على الإدارة العليا.");
     }
+    const actor = getAdminActorSql(admin);
+
+    // DELETE Category: 2-Layer Protection (Guard -> Soft Delete)
+    if (method === "DELETE") {
+      const isForceHard = parsedUrl.searchParams.get("force_hard") === "1" || parsedUrl.searchParams.get("force_hard") === "true";
+      if (isForceHard) {
+        return sendJson(res, 403, {
+          success: false,
+          code: "HARD_DELETE_DISABLED",
+          error: "الحذف الفيزيائي النهائي (Hard Delete) للأقسام معطل تماماً لحماية البيانات وسجل التدقيق."
+        });
+      }
+
+      const rawId = parsedUrl.searchParams.get("id");
+      if (!rawId || rawId === "all") {
+        return sendError(res, 400, "معرف القسم غير صالح أو غير مسموح بحذفه.");
+      }
+
+      const existingCat = db.prepare("SELECT * FROM categories WHERE id = ?").get(rawId);
+      if (!existingCat) {
+        return sendError(res, 404, "القسم المطلوب حذفه غير موجود.");
+      }
+      if (existingCat.deleted_at) {
+        return sendJson(res, 409, {
+          success: false,
+          alreadyDeleted: true,
+          deleted_at: existingCat.deleted_at,
+          deleted_by: existingCat.deleted_by || null,
+          error: "هذا القسم محذوف لطيفاً بالفعل ومحفوظ في قاعدة البيانات."
+        });
+      }
+
+      // Layer 1 Guard
+      const relations = checkCategoryRelations(rawId);
+      if (relations.hasRelations) {
+        const parts = [];
+        if (relations.activeProducts > 0) parts.push(`منتجات نشطة (${relations.activeProducts})`);
+        if (relations.historicalProducts > 0) parts.push(`منتجات مؤرشفة (${relations.historicalProducts})`);
+        if (relations.subcategories > 0) parts.push(`أقسام فرعية (${relations.subcategories})`);
+        const linkedSummary = parts.join("، ");
+        recordAuditLogSql({
+          action: "category_delete_blocked",
+          entityType: "category",
+          entityId: rawId,
+          entityName: existingCat.name || rawId,
+          actor,
+          details: `تم رفض حذف القسم "${existingCat.name || rawId}" لوجود ارتباطات في: ${linkedSummary}`,
+          meta: relations
+        });
+        return sendJson(res, 409, {
+          success: false,
+          blocked: true,
+          code: "REFERENTIAL_INTEGRITY_BLOCKED",
+          error: `تم رفض حذف القسم (الطبقة الأولى للحماية): لا يمكن حذف قسم "${existingCat.name || rawId}" لوجود ارتباطات له في: ${linkedSummary}.`,
+          relations
+        });
+      }
+
+      // Layer 2 Soft Delete
+      const nowIso = new Date().toISOString();
+      db.prepare("UPDATE categories SET deleted_at = ?, deleted_by = ?, active = 0, updated_at = ? WHERE id = ?").run(nowIso, actor, nowIso, rawId);
+      recordAuditLogSql({
+        action: "category_soft_deleted",
+        entityType: "category",
+        entityId: rawId,
+        entityName: existingCat.name || rawId,
+        actor,
+        details: `حذف لطيف (Soft Delete) للقسم "${existingCat.name || rawId}" بتاريخ ${nowIso}`,
+        meta: { deleted_at: nowIso, deleted_by: actor }
+      });
+      return sendJson(res, 200, {
+        success: true,
+        softDeleted: true,
+        hardDeleted: false,
+        id: rawId,
+        deleted_at: nowIso,
+        deleted_by: actor,
+        message: `تم تنفيذ الحذف اللطيف (Soft Delete) للقسم "${existingCat.name || rawId}" بنجاح.`
+      });
+    }
 
     const body = await parseBody(req);
+    // Restore Soft-Deleted Category
+    if ((body.type === "categories" || parsedUrl.searchParams.get("type") === "categories") && (body.action === "restore" || parsedUrl.searchParams.get("action") === "restore")) {
+      const catId = body.id || parsedUrl.searchParams.get("id");
+      if (!catId) return sendError(res, 400, "معرف القسم مطلوب للاسترجاع.");
+      const existingCat = db.prepare("SELECT id, name FROM categories WHERE id = ?").get(catId);
+      if (!existingCat) return sendError(res, 404, "القسم غير موجود.");
+      const nowIso = new Date().toISOString();
+      db.prepare("UPDATE categories SET deleted_at = NULL, deleted_by = NULL, active = 1, updated_at = ? WHERE id = ?").run(nowIso, catId);
+      recordAuditLogSql({
+        action: "category_restored",
+        entityType: "category",
+        entityId: catId,
+        entityName: existingCat.name || catId,
+        actor,
+        details: `استرجاع القسم المحذوف لطيفاً "${existingCat.name || catId}"`
+      });
+      return sendJson(res, 200, { success: true, restored: true, id: catId, message: "تم استرجاع القسم المحذوف لطيفاً بنجاح." });
+    }
+
+    // Upsert categories list (without deleting existing soft-deleted records)
+    if (body.type === "categories" && Array.isArray(body.categories)) {
+      const upsertCat = db.prepare(`
+        INSERT INTO categories (id, name, en_name, slug, parent_id, icon, active, deleted_at, deleted_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, NULL, NULL, datetime('now'))
+        ON CONFLICT(id) DO UPDATE SET name = excluded.name, en_name = excluded.en_name, parent_id = excluded.parent_id, icon = excluded.icon, updated_at = datetime('now')
+      `);
+      for (const c of body.categories) {
+        if (!c || !c.id || !c.name || c.id === "all") continue;
+        upsertCat.run(
+          String(c.id).slice(0, 64),
+          String(c.name).trim().slice(0, 150),
+          String(c.nameEn || c.enName || c.name).trim().slice(0, 150),
+          String(c.slug || c.id).toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 100),
+          c.parentId ? String(c.parentId).slice(0, 64) : null,
+          String(c.icon || "fa-gem").slice(0, 100)
+        );
+      }
+      recordAuditLogSql({
+        action: "categories_updated",
+        entityType: "category",
+        entityId: "categories",
+        entityName: `${body.categories.length} قسم`,
+        actor,
+        details: `تحديث الأقسام (${body.categories.length} قسم)`
+      });
+      return sendJson(res, 200, { success: true, updated: "categories", message: "تم تحديث الأقسام بنجاح." });
+    }
+
     return sendJson(res, 200, { success: true, message: "تم تحديث إعدادات المعرض بنجاح." });
+  }
+
+  // ---------------------------------------------------------------------------
+  // API: Reviews Moderation & Soft Delete (/api/reviews)
+  // ---------------------------------------------------------------------------
+  if (pathname === "/api/reviews") {
+    if (method === "GET" || method === "HEAD") {
+      const isAll = parsedUrl.searchParams.get("all") === "1" || parsedUrl.searchParams.get("all") === "true";
+      const includeDeleted = parsedUrl.searchParams.get("include_deleted") === "1" || parsedUrl.searchParams.get("includeDeleted") === "1";
+      const productId = parsedUrl.searchParams.get("productId");
+
+      if (isAll || includeDeleted) {
+        const admin = assertAdminAuthorized(req);
+        if (!admin) return sendError(res, 401, "غير مصرح بالوصول لمراجعة التقييمات.");
+        const sql = includeDeleted
+          ? "SELECT * FROM reviews ORDER BY timestamp DESC"
+          : "SELECT * FROM reviews WHERE deleted_at IS NULL ORDER BY timestamp DESC";
+        const rows = db.prepare(sql).all();
+        return sendJson(res, 200, { success: true, count: rows.length, reviews: rows });
+      }
+
+      const rows = productId
+        ? db.prepare("SELECT id, product_id as productId, product_name as productName, author, rating, comment, status, admin_reply as adminReply, timestamp FROM reviews WHERE deleted_at IS NULL AND status = 'approved' AND product_id = ? ORDER BY timestamp DESC").all(productId)
+        : db.prepare("SELECT id, product_id as productId, product_name as productName, author, rating, comment, status, admin_reply as adminReply, timestamp FROM reviews WHERE deleted_at IS NULL AND status = 'approved' ORDER BY timestamp DESC").all();
+      return sendJson(res, 200, { success: true, count: rows.length, reviews: rows });
+    }
+
+    if (method === "POST") {
+      const body = await parseBody(req);
+      const productId = String(body.productId || "").trim().slice(0, 64);
+      const author = String(body.author || body.name || "").replace(/[<>]/g, "").trim().slice(0, 60);
+      const comment = String(body.comment || body.text || "").replace(/[<>]/g, "").trim().slice(0, 1000);
+      const rating = parseInt(body.rating, 10);
+      if (!productId || author.length < 2 || comment.length < 3 || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+        return sendError(res, 400, "بيانات التقييم غير مكتملة أو غير صالحة.");
+      }
+      const prodExists = db.prepare("SELECT id, name FROM products WHERE id = ? AND deleted_at IS NULL").get(productId);
+      if (!prodExists) return sendError(res, 404, "المنتج غير موجود.");
+      const revId = `REV-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+      const now = Date.now();
+      db.prepare(`
+        INSERT INTO reviews (id, product_id, product_name, author, rating, comment, status, approved, timestamp)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?)
+      `).run(revId, productId, prodExists.name || body.productName || "", author, rating, comment, now);
+      return sendJson(res, 201, { success: true, review: { id: revId, productId, author, rating, comment, status: "pending", timestamp: now } });
+    }
+
+    const admin = assertAdminAuthorized(req);
+    if (!admin) return sendError(res, 401, "غير مصرح بالوصول لإدارة التقييمات.");
+    const actor = getAdminActorSql(admin);
+
+    if (method === "PATCH" || method === "PUT") {
+      const body = await parseBody(req);
+      const revId = body.id || parsedUrl.searchParams.get("id");
+      if (!revId) return sendError(res, 400, "معرف التقييم مطلوب.");
+      const existing = db.prepare("SELECT * FROM reviews WHERE id = ?").get(revId);
+      if (!existing) return sendError(res, 404, "التقييم غير موجود.");
+
+      if (parsedUrl.searchParams.get("action") === "restore" || body.action === "restore") {
+        const nowIso = new Date().toISOString();
+        db.prepare("UPDATE reviews SET deleted_at = NULL, deleted_by = NULL, status = 'pending', approved = 0, updated_at = ? WHERE id = ?").run(nowIso, revId);
+        recordAuditLogSql({
+          action: "review_restored",
+          entityType: "review",
+          entityId: revId,
+          entityName: `${existing.author} (${existing.product_name || existing.product_id})`,
+          actor,
+          details: `استرجاع التقييم المحذوف لطيفاً #${revId}`
+        });
+        return sendJson(res, 200, { success: true, restored: true, id: revId, message: "تم استرجاع التقييم المحذوف لطيفاً." });
+      }
+
+      if (body.status && ["approved", "rejected", "pending"].includes(body.status)) {
+        db.prepare("UPDATE reviews SET status = ?, approved = ?, moderated_at = ?, moderated_by = ?, updated_at = datetime('now') WHERE id = ?")
+          .run(body.status, body.status === "approved" ? 1 : 0, Date.now(), actor, revId);
+        recordAuditLogSql({
+          action: "review_moderated",
+          entityType: "review",
+          entityId: revId,
+          entityName: `${existing.author} (${existing.product_name || existing.product_id})`,
+          actor,
+          details: `تعديل حالة التقييم #${revId} إلى: ${body.status}`
+        });
+      }
+      return sendJson(res, 200, { success: true, message: "تم تحديث التقييم بنجاح." });
+    }
+
+    if (method === "DELETE") {
+      const isForceHard = parsedUrl.searchParams.get("force_hard") === "1" || parsedUrl.searchParams.get("force_hard") === "true";
+      if (isForceHard) {
+        return sendJson(res, 403, {
+          success: false,
+          code: "HARD_DELETE_DISABLED",
+          error: "الحذف الفيزيائي النهائي (Hard Delete) للتقييمات معطل تماماً لحماية سجل التدقيق."
+        });
+      }
+      const revId = parsedUrl.searchParams.get("id");
+      if (!revId) return sendError(res, 400, "معرف التقييم مطلوب.");
+      const existing = db.prepare("SELECT * FROM reviews WHERE id = ?").get(revId);
+      if (!existing) return sendError(res, 404, "التقييم غير موجود.");
+      if (existing.deleted_at) {
+        return sendJson(res, 409, { success: false, alreadyDeleted: true, error: "هذا التقييم محذوف لطيفاً بالفعل." });
+      }
+      const nowIso = new Date().toISOString();
+      db.prepare("UPDATE reviews SET deleted_at = ?, deleted_by = ?, status = 'rejected', approved = 0, updated_at = ? WHERE id = ?").run(nowIso, actor, nowIso, revId);
+      recordAuditLogSql({
+        action: "review_soft_deleted",
+        entityType: "review",
+        entityId: revId,
+        entityName: `${existing.author} (${existing.product_name || existing.product_id})`,
+        actor,
+        details: `حذف لطيف (Soft Delete) للتقييم #${revId} بتاريخ ${nowIso}`,
+        meta: { deleted_at: nowIso, deleted_by: actor }
+      });
+      return sendJson(res, 200, {
+        success: true,
+        softDeleted: true,
+        hardDeleted: false,
+        id: revId,
+        deleted_at: nowIso,
+        deleted_by: actor,
+        message: "تم تنفيذ الحذف اللطيف (Soft Delete) للتقييم مع تسجيل التاريخ والمستخدم."
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // API: Admin Audit Trail & Soft-Deleted Archive (/api/audit) (ADMIN ONLY)
+  // ---------------------------------------------------------------------------
+  if (pathname === "/api/audit") {
+    if (method !== "GET" && method !== "HEAD") {
+      return sendError(res, 405, "طريقة الطلب غير مسموح بها.");
+    }
+    const admin = assertAdminAuthorized(req);
+    if (!admin) {
+      return sendError(res, 401, "غير مصرح بالوصول. استعراض سجل التدقيق والمحذوفات مقصور على الإدارة العليا.");
+    }
+
+    const includeDeleted = parsedUrl.searchParams.get("include_deleted") === "1" || parsedUrl.searchParams.get("include_deleted") === "true";
+    const rawLimit = parseInt(parsedUrl.searchParams.get("limit") || "100", 10);
+    const limit = Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 200) : 100;
+
+    const rawLogs = db.prepare("SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?").all(limit);
+    const logs = rawLogs.map(r => ({
+      id: r.id,
+      action: r.action,
+      entityType: r.entity_type,
+      entityId: r.entity_id,
+      entityName: r.entity_name,
+      actor: r.actor,
+      details: r.details,
+      timestamp: r.timestamp,
+      timestampIso: r.timestamp ? new Date(r.timestamp).toISOString() : r.created_at
+    }));
+
+    const responsePayload = { success: true, count: logs.length, logs };
+    if (includeDeleted) {
+      const delProducts = db.prepare("SELECT id, name, price, deleted_at, deleted_by FROM products WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all()
+        .map(p => ({ entityType: "product", id: p.id, name: p.name, deleted_at: p.deleted_at, deleted_by: p.deleted_by || "غير مسجل", extra: `${p.price} ج.م` }));
+      const delCategories = db.prepare("SELECT id, name, parent_id, deleted_at, deleted_by FROM categories WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all()
+        .map(c => ({ entityType: "category", id: c.id, name: c.name, deleted_at: c.deleted_at, deleted_by: c.deleted_by || "غير مسجل", extra: c.parent_id ? `فرعي (${c.parent_id})` : "رئيسي" }));
+      const delOrders = db.prepare("SELECT id, order_number, customer_name, total, status, deleted_at, deleted_by FROM orders WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all()
+        .map(o => ({ entityType: "order", id: o.id, name: `طلب #${o.order_number || o.id} (${o.customer_name || "عميل"})`, deleted_at: o.deleted_at, deleted_by: o.deleted_by || "غير مسجل", extra: `${o.total} ج.م • ${o.status}` }));
+      const delReviews = db.prepare("SELECT id, author, product_name, rating, deleted_at, deleted_by FROM reviews WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all()
+        .map(r => ({ entityType: "review", id: r.id, name: `تقييم ${r.author} (${r.product_name || ""})`, deleted_at: r.deleted_at, deleted_by: r.deleted_by || "غير مسجل", extra: `${r.rating} ★` }));
+
+      const softDeleted = [...delProducts, ...delCategories, ...delOrders, ...delReviews]
+        .sort((a, b) => new Date(b.deleted_at || 0).getTime() - new Date(a.deleted_at || 0).getTime());
+
+      responsePayload.softDeleted = softDeleted;
+      responsePayload.softDeletedCounts = {
+        products: delProducts.length,
+        categories: delCategories.length,
+        orders: delOrders.length,
+        reviews: delReviews.length,
+        total: softDeleted.length
+      };
+    }
+
+    return sendJson(res, 200, responsePayload);
   }
 
   // ---------------------------------------------------------------------------
   // API: Backup & Data Export (/api/backup) (ADMIN ONLY)
   // ---------------------------------------------------------------------------
   if (pathname === "/api/backup") {
+    if (method === "DELETE") {
+      return sendError(res, 405, "النسخ الاحتياطية غير قابلة للحذف لحماية البيانات.");
+    }
     const admin = assertAdminAuthorized(req);
     if (!admin) {
       return sendError(res, 401, "غير مصرح. تنزيل النسخة الاحتياطية مقصور على الإدارة العليا فقط.");
+    }
+    const actor = getAdminActorSql(admin);
+
+    if (method === "POST") {
+      const body = await parseBody(req);
+      const id = body.id || `RST-${Date.now().toString().slice(-7)}`;
+      const timestamp = body.timestamp || Date.now();
+      const d = new Date(timestamp);
+      const dateStr = body.dateFormatted || d.toISOString().slice(0, 10);
+      const timeStr = body.timeFormatted || d.toTimeString().slice(0, 8);
+      const label = String(body.label || "نقطة استرجاع يدوية").slice(0, 200);
+      db.prepare(`
+        INSERT OR REPLACE INTO restore_points (id, timestamp, date_str, time_str, label, point_type, counts_json, total_revenue, data_json)
+        VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?)
+      `).run(id, timestamp, dateStr, timeStr, label, JSON.stringify(body.counts || {}), Number(body.totalRevenue) || 0, JSON.stringify(body.data || body));
+      recordAuditLogSql({
+        action: "backup_manual_snapshot",
+        entityType: "system",
+        entityId: id,
+        entityName: label,
+        actor,
+        details: `حفظ نقطة استرجاع يدوية: ${label}`
+      });
+      return sendJson(res, 200, { success: true, id, message: "تم حفظ نقطة النسخة الاحتياطية اليدوية بنجاح." });
     }
 
     const products = db.prepare("SELECT * FROM products").all();
@@ -2364,10 +3000,10 @@ const server = http.createServer(async (req, res) => {
       let query;
       let params;
       if (isEmailVerified && custEmail) {
-        query = "SELECT id, order_number, subtotal, delivery_fee, total, status, created_at FROM orders WHERE customer_id = ? OR (LOWER(customer_email) = ? AND customer_email IS NOT NULL) ORDER BY created_at DESC";
+        query = "SELECT id, order_number, subtotal, delivery_fee, total, status, created_at FROM orders WHERE deleted_at IS NULL AND (customer_id = ? OR (LOWER(customer_email) = ? AND customer_email IS NOT NULL)) ORDER BY created_at DESC";
         params = [custRecord.id, custEmail];
       } else {
-        query = "SELECT id, order_number, subtotal, delivery_fee, total, status, created_at FROM orders WHERE customer_id = ? ORDER BY created_at DESC";
+        query = "SELECT id, order_number, subtotal, delivery_fee, total, status, created_at FROM orders WHERE deleted_at IS NULL AND customer_id = ? ORDER BY created_at DESC";
         params = [custRecord.id];
       }
 

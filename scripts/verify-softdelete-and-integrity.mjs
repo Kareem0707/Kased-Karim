@@ -66,6 +66,7 @@ db.exec(`
     active INTEGER DEFAULT 1,
     status TEXT DEFAULT 'published',
     deleted_at TEXT DEFAULT NULL,
+    deleted_by TEXT DEFAULT NULL,
     created_at TEXT DEFAULT (datetime('now'))
   );
 
@@ -115,7 +116,9 @@ db.exec(`
 // Verify columns in products
 const productColumns = db.prepare("PRAGMA table_info(products)").all();
 const hasDeletedAt = productColumns.some(c => c.name === "deleted_at");
+const hasDeletedBy = productColumns.some(c => c.name === "deleted_by");
 assert(hasDeletedAt, "جدول المنتجات (products) يحتوي على حقل الحذف اللطيف (deleted_at)");
+assert(hasDeletedBy, "جدول المنتجات (products) يحتوي على حقل هوية الحاذف (deleted_by)");
 
 // -----------------------------------------------------------------------------
 // TEST 2: Product Creation & Initial Active State
@@ -183,37 +186,62 @@ try {
 assert(fkBlocked, "قاعدة البيانات تمنع الحذف الصلب الفيزيائي (FOREIGN KEY ON DELETE RESTRICT) بسبب وجود ارتباطات");
 
 // -----------------------------------------------------------------------------
-// TEST 5: Soft Delete Execution & Retention Verification
+// TEST 5: Layer 1 Guard Strictly REJECTS Deletion (Neither Hard Nor Soft Delete) When Linked
 // -----------------------------------------------------------------------------
-console.log("\n[Test 5] تنفيذ الحذف اللطيف (Soft Delete) والتحقق من حفظ البيانات وإخفائها");
+console.log("\n[Test 5] الطبقة الأولى (Guards): رفض عملية الحذف تماماً عند وجود ارتباطات (لا Hard ولا Soft Delete)");
 
-// Backend executes Soft Delete instead
-const deletionTimestamp = new Date().toISOString();
-db.prepare(`
-  UPDATE products 
-  SET deleted_at = ?, active = 0, status = 'archived' 
-  WHERE id = 'prod_test_001'
-`).run(deletionTimestamp);
+function safeDeleteProduct(productId, actor) {
+  const rel = checkRelations(productId);
+  if (rel.hasRelations) {
+    // Layer 1 Guard: REJECT deletion completely
+    return { status: 409, success: false, blocked: true, relations: rel };
+  }
+  // Layer 2: Mandatory Soft Delete (NEVER Hard Delete) with deleted_at + deleted_by
+  const deletedAt = new Date().toISOString();
+  db.prepare(`
+    UPDATE products
+    SET deleted_at = ?, deleted_by = ?, active = 0, status = 'archived'
+    WHERE id = ?
+  `).run(deletedAt, actor, productId);
+  return { status: 200, success: true, softDeleted: true, hardDeleted: false, deleted_at: deletedAt, deleted_by: actor };
+}
 
-// 1. Verify storefront no longer displays the soft-deleted product
-const publicCatalogAfterDelete = db.prepare("SELECT * FROM products WHERE deleted_at IS NULL AND active = 1").all();
-const isStillInPublicStore = publicCatalogAfterDelete.some(p => p.id === "prod_test_001");
-assert(!isStillInPublicStore, "المنتج اختفى تماماً من استعلامات واجهة المتجر العامة");
-assert(publicCatalogAfterDelete.length === 1, "المتجر يعرض فقط المنتجات غير المحذوفة المتبقية");
+const linkedAttempt = safeDeleteProduct("prod_test_001", "admin@kasedkarim.com");
+assert(linkedAttempt.status === 409 && linkedAttempt.blocked === true, "الطبقة الأولى رفضت حذف المنتج المرتبط بكود 409 Conflict");
 
-// 2. Verify database still contains the product with deleted_at timestamp
-const rawInDb = db.prepare("SELECT * FROM products WHERE id = 'prod_test_001'").get();
-assert(rawInDb !== undefined, "المنتج لا يزال محفوظاً بأمان في قاعدة البيانات (لم يتم مسحه نهائياً)");
-assert(rawInDb.deleted_at === deletionTimestamp, `تم تسجيل تاريخ وتوقيت الحذف بدقة (${rawInDb.deleted_at})`);
-assert(rawInDb.active === 0, "تم تعديل حالة المنتج إلى غير نشط (active = 0)");
+const linkedStillActive = db.prepare("SELECT * FROM products WHERE id = 'prod_test_001'").get();
+assert(linkedStillActive && linkedStillActive.deleted_at === null && linkedStillActive.active === 1, "المنتج المرتبط ظل نشطاً وسليماً 100% دون أي تعديل أو حذف لطيف");
 
-// 3. Verify order history and accounting integrity remain 100% intact
 const orderHistory = db.prepare("SELECT * FROM order_items WHERE product_id = 'prod_test_001'").all();
 const salesHistory = db.prepare("SELECT * FROM sales WHERE product_id = 'prod_test_001'").all();
 assert(orderHistory.length === 1, "سجل بنود الطلب المرتبط بالمنتج سليم ولم يتأثر");
 assert(salesHistory.length === 1, "سجل الأرباح والمبيعات المحاسبية سليم 100%");
 
-// 4. Verify checkout rejection for soft-deleted product
+// -----------------------------------------------------------------------------
+// TEST 6: Layer 2 Mandatory Soft Delete for Unlinked Product (NO Hard Delete!)
+// -----------------------------------------------------------------------------
+console.log("\n[Test 6] الطبقة الثانية (Soft Delete الإلزامي): عند عدم وجود ارتباطات يتم Soft Delete مع التاريخ والمستخدم وليس Hard Delete");
+
+insertProduct.run("prod_unlinked_003", "لمبة تجريبية منفصلة", "cat_test", 250, 150, 50);
+const unlinkedRelations = checkRelations("prod_unlinked_003");
+assert(unlinkedRelations.hasRelations === false, "تم التأكد أن المنتج غير مرتبط بأي طلبات أو مبيعات أو مخزون");
+
+const unlinkedDeleteRes = safeDeleteProduct("prod_unlinked_003", "staff_editor@kasedkarim.com");
+assert(unlinkedDeleteRes.status === 200 && unlinkedDeleteRes.softDeleted === true && unlinkedDeleteRes.hardDeleted === false, "تم تنفيذ Soft Delete بنجاح بدون Hard Delete");
+
+// 1. Verify storefront no longer displays the soft-deleted product
+const publicCatalogAfterDelete = db.prepare("SELECT * FROM products WHERE deleted_at IS NULL AND active = 1").all();
+const isStillInPublicStore = publicCatalogAfterDelete.some(p => p.id === "prod_unlinked_003");
+assert(!isStillInPublicStore, "المنتج المحذوف لطيفاً اختفى تماماً من استعلامات واجهة المتجر العامة");
+
+// 2. Verify database STILL retains the full record with deleted_at + deleted_by
+const rawInDb = db.prepare("SELECT * FROM products WHERE id = 'prod_unlinked_003'").get();
+assert(rawInDb !== undefined, "المنتج لا يزال محفوظاً بأمان في قاعدة البيانات (لم يتم مسحه Hard Delete)");
+assert(rawInDb.deleted_at === unlinkedDeleteRes.deleted_at, `تم تسجيل تاريخ وتوقيت الحذف بدقة (${rawInDb.deleted_at})`);
+assert(rawInDb.deleted_by === "staff_editor@kasedkarim.com", `تم تسجيل هوية المستخدم الذي نفّذ الحذف (${rawInDb.deleted_by})`);
+assert(rawInDb.active === 0, "تم تعديل حالة المنتج إلى غير نشط (active = 0)");
+
+// 3. Verify checkout rejection for soft-deleted product
 function validateCheckoutItems(items) {
   for (const it of items) {
     const p = db.prepare("SELECT * FROM products WHERE id = ?").get(it.id);
@@ -224,22 +252,8 @@ function validateCheckoutItems(items) {
   return { valid: true };
 }
 
-const checkoutResult = validateCheckoutItems([{ id: "prod_test_001", qty: 1 }]);
+const checkoutResult = validateCheckoutItems([{ id: "prod_unlinked_003", qty: 1 }]);
 assert(checkoutResult.valid === false, "نظام إنشاء الطلبات يرفض إتمام الشراء لأي منتج تم حذفه لطيفاً (Soft Deleted)");
-
-// -----------------------------------------------------------------------------
-// TEST 6: Unlinked Product Safe Hard Deletion
-// -----------------------------------------------------------------------------
-console.log("\n[Test 6] فحص الحذف النهائي المسموح لمنتج جديد غير مرتبط بأي سجلات");
-
-insertProduct.run("prod_unlinked_003", "لمبة تجريبية منفصلة", "cat_test", 250, 150, 50);
-const unlinkedRelations = checkRelations("prod_unlinked_003");
-assert(unlinkedRelations.hasRelations === false, "تم التأكد أن المنتج غير مرتبط بأي طلبات أو مبيعات أو مخزون");
-
-// Delete unlinked product
-db.prepare("DELETE FROM products WHERE id = 'prod_unlinked_003'").run();
-const deletedCheck = db.prepare("SELECT * FROM products WHERE id = 'prod_unlinked_003'").get();
-assert(deletedCheck === undefined, "تم الحذف النهائي للمنتج غير المرتبط بنجاح وأمان");
 
 // -----------------------------------------------------------------------------
 // Summary

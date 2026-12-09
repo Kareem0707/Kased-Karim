@@ -4,6 +4,8 @@
 
 import {
   verifyAdminRequest,
+  getAdminActor,
+  recordAuditLog,
   sanitizePathId,
   firebaseFetch,
   buildSafeRtdbPath,
@@ -321,6 +323,14 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
         }
 
         await Promise.all(tasks);
+        await recordAuditLog({
+          action: "backup_restored",
+          entityType: "system",
+          entityId: "restore",
+          entityName: "استرجاع نسخة احتياطية يدوية",
+          actor: getAdminActor(admin),
+          details: `استرجاع يدوي للبيانات (${products.length} منتج، ${orders.length} طلب، ${categories.length} قسم)`
+        });
 
         return res.status(200).json({
           success: true,
@@ -371,6 +381,15 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
           }).catch(() => null);
         }
       }
+
+      await recordAuditLog({
+        action: "backup_manual_snapshot",
+        entityType: "system",
+        entityId: String(body.id || "latest"),
+        entityName: String(body.label || "نقطة استرجاع يدوية"),
+        actor: getAdminActor(admin),
+        details: `حفظ نقطة استرجاع يدوية: ${String(body.label || "نقطة استرجاع")}`
+      });
 
       return res.status(200).json({ success: true, message: "تم حفظ نقطة النسخة الاحتياطية السحابية بنجاح." });
     }

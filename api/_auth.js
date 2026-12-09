@@ -652,6 +652,10 @@ const ALLOWED_RTDB_COLLECTIONS = new Set([
   "settings",
   "sync_meta",
   "backups",
+  "sales",
+  "pricelists",
+  "inventory",
+  "audit_logs",
   "_server_vault"
 ]);
 
@@ -1463,6 +1467,77 @@ export function verifyAdminRequest(req) {
   }
 
   return null;
+}
+
+// Extract trusted server-side admin actor identity from verified JWT (Never client-supplied)
+export function getAdminActor(admin) {
+  if (!admin || typeof admin !== "object") return "unknown-admin";
+  const candidate = admin.email || admin.username || admin.name || admin.sub || "executive-admin";
+  const clean = String(candidate).replace(/[<>]/g, "").replace(/[\x00-\x1F\x7F]/g, "").trim().slice(0, 100);
+  return clean || "executive-admin";
+}
+
+// Lightweight O(1) Persistent Server-Side Audit Trail Logger (Firebase RTDB)
+// Records create/update/soft-delete/delete-blocked/restore actions with actor & timestamp
+export async function recordAuditLog({
+  action,
+  entityType = "system",
+  entityId = "",
+  entityName = "",
+  actor = "executive-admin",
+  details = "",
+  meta = null
+} = {}) {
+  try {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const randSuffix = crypto.randomBytes(4).toString("hex");
+    const logId = `AUD-${now}-${randSuffix}`;
+
+    const entry = {
+      id: logId,
+      action: String(action || "unknown").replace(/[<>]/g, "").trim().slice(0, 64),
+      entityType: String(entityType || "system").replace(/[<>]/g, "").trim().slice(0, 40),
+      entityId: String(entityId || "").replace(/[<>]/g, "").trim().slice(0, 80),
+      entityName: String(entityName || "").replace(/[<>]/g, "").trim().slice(0, 150),
+      actor: String(actor || "executive-admin").replace(/[<>]/g, "").trim().slice(0, 100),
+      details: String(details || "").replace(/[<>]/g, "").trim().slice(0, 400),
+      timestamp: now,
+      timestampIso: nowIso
+    };
+
+    if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+      const safeMeta = {};
+      for (const [k, v] of Object.entries(meta)) {
+        if (!k || k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        const cleanKey = String(k).replace(/[^a-zA-Z0-9_\-]/g, "").slice(0, 40);
+        if (!cleanKey) continue;
+        if (typeof v === "number" && Number.isFinite(v)) {
+          safeMeta[cleanKey] = v;
+        } else if (typeof v === "boolean") {
+          safeMeta[cleanKey] = v;
+        } else if (typeof v === "string") {
+          safeMeta[cleanKey] = v.replace(/[<>]/g, "").trim().slice(0, 120);
+        }
+      }
+      if (Object.keys(safeMeta).length > 0) {
+        entry.meta = safeMeta;
+      }
+    }
+
+    assertSafeRtdbPayload(entry, { maxDepth: 4 });
+    await firebaseFetch(buildSafeRtdbPath("audit_logs", logId), {
+      method: "PUT",
+      cache: "no-store",
+      timeoutMs: 3000,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(entry)
+    });
+    return entry;
+  } catch (e) {
+    // Non-fatal: never block core request if audit log write experiences transient latency
+    return null;
+  }
 }
 
 // Timing-safe constant-length digest comparison (Zero Timing Leak on input length)
@@ -2605,8 +2680,14 @@ export function sanitizeReview(review, options = { forAdmin: false }) {
     publicReview.status = status;
     publicReview.approved = status === "approved";
     publicReview.moderatedAt = typeof review.moderatedAt === "number" ? review.moderatedAt : null;
-    publicReview.moderatedBy = typeof review.moderatedBy === "string" ? review.moderatedBy.slice(0, 50) : null;
+    publicReview.moderatedBy = typeof review.moderatedBy === "string" ? review.moderatedBy.slice(0, 100) : null;
     publicReview.customerId = typeof review.customerId === "string" ? review.customerId.slice(0, 50) : null;
+    if (review.deleted_at) {
+      publicReview.deleted_at = String(review.deleted_at).slice(0, 60);
+    }
+    if (review.deleted_by) {
+      publicReview.deleted_by = String(review.deleted_by).slice(0, 100);
+    }
   }
 
   return Object.freeze(publicReview);
