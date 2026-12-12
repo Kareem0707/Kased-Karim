@@ -5,6 +5,7 @@
 
 import {
   verifyAdminRequest,
+  hasAdminPermission,
   firebaseFetch,
   buildSafeRtdbPath,
   setSecurityHeaders,
@@ -49,6 +50,13 @@ async function auditHandler(req, res, { requestId } = {}) {
     return res.status(401).json({
       success: false,
       error: "غير مصرح بالوصول. استعراض سجل التدقيق والمحذوفات اللطيفة مقصور على الإدارة العليا."
+    });
+  }
+  if (!hasAdminPermission(admin, "audit")) {
+    return res.status(403).json({
+      success: false,
+      code: "PERMISSION_DENIED",
+      error: "ليس لديك صلاحية الاطلاع على سجل التدقيق والنشاطات الإدارية."
     });
   }
 

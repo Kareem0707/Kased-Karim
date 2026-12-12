@@ -667,6 +667,7 @@ const ALLOWED_RTDB_COLLECTIONS = new Set([
   "pricelists",
   "inventory",
   "audit_logs",
+  "admin_users",
   "_server_vault"
 ]);
 
@@ -1539,6 +1540,136 @@ export async function verifyAdminDeviceRequest(req) {
   }
 
   return payload;
+}
+
+// -----------------------------------------------------------------------------
+// GRANULAR ADMIN RBAC & SUB-ADMIN ACCOUNTS ENGINE (SUPER ADMIN vs SUB-ADMIN)
+// -----------------------------------------------------------------------------
+export const ADMIN_PERMISSIONS_LIST = [
+  "overview",
+  "orders_view",
+  "orders_manage",
+  "customers",
+  "products_add",
+  "products_manage",
+  "bulk_import",
+  "delivery_areas",
+  "reviews",
+  "categories",
+  "settings",
+  "backup",
+  "audit"
+];
+
+export const ADMIN_PERMISSIONS_SET = new Set(ADMIN_PERMISSIONS_LIST);
+
+export function sanitizeAdminPermissions(rawPerms) {
+  if (!Array.isArray(rawPerms)) return [];
+  const clean = [];
+  const seen = new Set();
+  for (const p of rawPerms) {
+    const key = String(p || "").trim();
+    if (ADMIN_PERMISSIONS_SET.has(key) && !seen.has(key)) {
+      seen.add(key);
+      clean.push(key);
+    }
+  }
+  return clean;
+}
+
+export function isSuperAdmin(admin) {
+  if (!admin || typeof admin !== "object") return false;
+  return admin.adminLevel !== "sub_admin";
+}
+
+export function hasAdminPermission(admin, requiredPerm) {
+  if (!admin || typeof admin !== "object") return false;
+  if (isSuperAdmin(admin)) return true;
+  const perms = Array.isArray(admin.permissions) ? admin.permissions : [];
+  if (Array.isArray(requiredPerm)) {
+    return requiredPerm.some(p => perms.includes(p));
+  }
+  return perms.includes(String(requiredPerm || ""));
+}
+
+export function normalizeSubAdminUsername(raw) {
+  if (typeof raw !== "string") return null;
+  const clean = raw.normalize("NFKC").trim().toLowerCase();
+  if (!/^[a-z0-9._\-]{3,32}$/.test(clean)) return null;
+  if (clean === "superadmin" || clean === "root" || clean === "system") return null;
+  return clean;
+}
+
+export async function fetchAllSubAdmins() {
+  try {
+    const res = await firebaseFetch(buildSafeRtdbPath("admin_users"), {
+      method: "GET",
+      cache: "no-store",
+      timeoutMs: 5000
+    });
+    if (!res.ok) return [];
+    const raw = await res.json();
+    if (!raw || typeof raw !== "object") return [];
+    return Array.isArray(raw) ? raw.filter(Boolean) : Object.values(raw).filter(Boolean);
+  } catch (e) {
+    return [];
+  }
+}
+
+export async function fetchSubAdminById(id) {
+  const safeId = sanitizePathId(id);
+  if (!safeId) return null;
+  try {
+    const res = await firebaseFetch(buildSafeRtdbPath("admin_users", safeId), {
+      method: "GET",
+      cache: "no-store",
+      timeoutMs: 5000
+    });
+    if (!res.ok) return null;
+    const raw = await res.json();
+    return raw && typeof raw === "object" ? raw : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+export async function fetchSubAdminByUsername(username) {
+  const norm = normalizeSubAdminUsername(username);
+  if (!norm) return null;
+  const all = await fetchAllSubAdmins();
+  return all.find(u => u && String(u.username || "").toLowerCase() === norm) || null;
+}
+
+export async function verifyStep1ChallengeGate(challengeId, clientIp = null) {
+  const safeId = sanitizePathId(challengeId);
+  if (!safeId) return { valid: false, error: "invalid_challenge" };
+
+  let record = inMemoryChallenges.get(safeId) || null;
+  if (!record) {
+    try {
+      const res = await firebaseFetch(`_server_vault/otp_challenges/${safeId}.json`, {
+        method: "GET",
+        cache: "no-store",
+        timeoutMs: 4000
+      });
+      if (res.ok) {
+        const remote = await res.json();
+        if (remote && typeof remote === "object") record = remote;
+      }
+    } catch (e) {}
+  }
+
+  if (!record || typeof record !== "object") {
+    return { valid: false, error: "not_found" };
+  }
+  if (Date.now() > Number(record.expiresAt || 0)) {
+    await burnChallenge(safeId);
+    return { valid: false, error: "expired" };
+  }
+  if (record.boundIp && clientIp && record.boundIp !== clientIp) {
+    return { valid: false, error: "ip_mismatch" };
+  }
+  return { valid: true };
 }
 
 // Extract trusted server-side admin actor identity from verified JWT (Never client-supplied)

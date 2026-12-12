@@ -301,6 +301,118 @@ async function verifyAdminSession() {
 // Backward-compatibility alias
 const checkAdminSecurityGate = verifyAdminSession;
 
+// =============================================================================
+// GRANULAR RBAC PERMISSIONS ENGINE (SUPER ADMIN vs SUB-ADMIN)
+// =============================================================================
+let currentAdminUser = null;
+let cachedSubAdminsList = [];
+
+const ADMIN_PERM_LABELS = {
+  overview: "نظرة عامة وتقرير المبيعات",
+  orders_view: "عرض الطلبات",
+  orders_manage: "إدارة مراحل الطلبات والسداد",
+  customers: "سجل العملاء",
+  products_add: "إضافة منتج",
+  products_manage: "إدارة المخزون والكتالوج",
+  bulk_import: "استيراد CSV",
+  delivery_areas: "مناطق التوصيل",
+  reviews: "التقييمات",
+  categories: "أقسام المعرض",
+  settings: "الإعدادات",
+  backup: "النسخ الاحتياطي",
+  audit: "سجل التدقيق"
+};
+
+const ADMIN_TAB_REQUIRED_PERMS = {
+  overview: ["overview"],
+  orders: ["orders_view", "orders_manage"],
+  googleUsers: ["customers"],
+  addProduct: ["products_add"],
+  inventory: ["products_manage"],
+  bulkImport: ["bulk_import"],
+  deliveryAreas: ["delivery_areas"],
+  reviews: ["reviews"],
+  categories: ["categories"],
+  audit: ["audit"],
+  settings: ["settings"],
+  backup: ["backup"],
+  adminUsers: "SUPER_ADMIN_ONLY"
+};
+
+function isCurrentUserSuperAdmin() {
+  if (!currentAdminUser) return false;
+  return currentAdminUser.isSuperAdmin !== false && currentAdminUser.adminLevel !== "sub_admin";
+}
+
+function hasCurrentUserPerm(permOrList) {
+  if (!currentAdminUser) return false;
+  if (isCurrentUserSuperAdmin()) return true;
+  if (permOrList === "SUPER_ADMIN_ONLY") return false;
+  const perms = Array.isArray(currentAdminUser.permissions) ? currentAdminUser.permissions : [];
+  if (Array.isArray(permOrList)) {
+    return permOrList.some(p => perms.includes(p));
+  }
+  return perms.includes(String(permOrList || ""));
+}
+
+function canAccessAdminTab(tabKey) {
+  const req = ADMIN_TAB_REQUIRED_PERMS[tabKey];
+  if (!req) return isCurrentUserSuperAdmin();
+  return hasCurrentUserPerm(req);
+}
+
+function applyAdminPermissionsUI(user) {
+  currentAdminUser = user || { role: "admin", adminLevel: "super_admin", isSuperAdmin: true, name: "Super Admin" };
+  const isSuper = isCurrentUserSuperAdmin();
+
+  // 1. Update Header Role Badge
+  const roleBadge = document.getElementById("adminRoleBadge");
+  if (roleBadge) {
+    safeClearContainer(roleBadge);
+    if (isSuper) {
+      roleBadge.style.background = "rgba(197, 160, 89, 0.22)";
+      roleBadge.style.color = "#FDE68A";
+      roleBadge.style.borderColor = "rgba(197, 160, 89, 0.5)";
+      roleBadge.appendChild(createSafeEl("i", { class: "fas fa-crown" }));
+      roleBadge.appendChild(document.createTextNode(" Super Admin"));
+    } else {
+      roleBadge.style.background = "rgba(59, 130, 246, 0.2)";
+      roleBadge.style.color = "#BFDBFE";
+      roleBadge.style.borderColor = "rgba(59, 130, 246, 0.45)";
+      roleBadge.appendChild(createSafeEl("i", { class: "fas fa-user-check" }));
+      roleBadge.appendChild(document.createTextNode(` ${currentAdminUser.name || currentAdminUser.username || "أدمن"} (أدمن فرعي)`));
+    }
+  }
+
+  // 2. Show/Hide Tabs strictly based on granted permissions
+  let firstAllowedTab = null;
+  document.querySelectorAll(".admin-tab-btn[data-tab]").forEach(btn => {
+    const tabKey = btn.dataset.tab;
+    const allowed = canAccessAdminTab(tabKey);
+    btn.style.display = allowed ? "" : "none";
+    if (allowed && !firstAllowedTab) {
+      firstAllowedTab = { tabKey, btn };
+    }
+  });
+
+  // 3. Hide top-bar Backup button & Daily Backup Banner if user lacks 'backup' permission
+  const canBackup = hasCurrentUserPerm("backup");
+  document.querySelectorAll('[data-action="daily-backup-download"]').forEach(el => {
+    el.style.display = canBackup ? "" : "none";
+  });
+  const backupBanner = document.getElementById("adminDailyBackupBanner");
+  if (backupBanner && !canBackup) {
+    backupBanner.style.display = "none";
+  }
+
+  // 4. Switch to the first permitted tab if currently active tab is not permitted
+  const activeBtn = document.querySelector(".admin-tab-btn.active");
+  const activeTabKey = activeBtn ? activeBtn.dataset.tab : "overview";
+  if (!canAccessAdminTab(activeTabKey) && firstAllowedTab) {
+    switchAdminTab(firstAllowedTab.tabKey, firstAllowedTab.btn);
+  }
+}
+
 function unhideAdminDashboard(user) {
   const gateEl = document.getElementById("adminAuthGate");
   const rootEl = document.getElementById("adminPageRoot");
@@ -317,16 +429,19 @@ function unhideAdminDashboard(user) {
   document.body.classList.add("is-admin-user", "is-admin-authenticated");
   document.documentElement.classList.add("is-admin-user", "is-admin-authenticated");
 
+  // Enforce RBAC UI visibility before rendering
+  applyAdminPermissionsUI(user);
+
   // NOW and ONLY NOW, trigger authenticated data sync and renders:
   if (window.KK_DB) {
     window.KK_DB.syncFromCloud(false);
   }
   updateAdminHeaderBadge();
-  renderAdminOverview();
-  renderAdminOrders();
-  renderAdminInventory();
-  populateAdminCategorySelect();
-  checkDailyBackupSchedule();
+  if (hasCurrentUserPerm("overview")) renderAdminOverview();
+  if (hasCurrentUserPerm(["orders_view", "orders_manage"])) renderAdminOrders();
+  if (hasCurrentUserPerm("products_manage")) renderAdminInventory();
+  if (hasCurrentUserPerm("products_add")) populateAdminCategorySelect();
+  if (hasCurrentUserPerm("backup")) checkDailyBackupSchedule();
 
   // Silent session keep-alive every 90 minutes (renews 2h token seamlessly on trusted devices)
   if (!window._kkAdminKeepAliveInterval) {
@@ -713,6 +828,9 @@ function backToStep1() {
   if (otpTimerInterval) clearInterval(otpTimerInterval);
   activeAdminChallengeId = null;
 
+  const subStep = document.getElementById("adminAuthStepSubAdmin");
+  if (subStep) subStep.style.display = "none";
+
   const step1 = document.getElementById("adminAuthStep1");
   const step2 = document.getElementById("adminAuthStep2");
   if (step1) step1.style.display = "block";
@@ -1049,8 +1167,13 @@ function closeAdminModal() {
   }
 }
 
-// Tab Switching
+// Tab Switching (with RBAC enforcement)
 function switchAdminTab(tabKey, element) {
+  if (!canAccessAdminTab(tabKey)) {
+    showToast("⚠️ ليس لديك صلاحية الوصول إلى هذا القسم");
+    return;
+  }
+
   document.querySelectorAll(".admin-tab-btn").forEach(btn => btn.classList.remove("active"));
   document.querySelectorAll(".admin-tab-pane").forEach(pane => pane.classList.remove("active"));
 
@@ -1074,6 +1197,7 @@ function switchAdminTab(tabKey, element) {
   if (tabKey === "audit" && typeof renderAdminAuditLogs === "function") renderAdminAuditLogs();
   if (tabKey === "settings") loadAdminSettingsValues();
   if (tabKey === "backup") renderAdminBackupView();
+  if (tabKey === "adminUsers") renderAdminSubAdmins();
 }
 
 // ----------------------------------------------------------------------------
@@ -1395,7 +1519,10 @@ function renderAdminOrders(statusFilter = null) {
           style: "background: rgba(245,158,11,0.12); color: #D97706; font-weight: 800; font-size: 0.75rem; padding: 4px 10px; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.35rem;"
         }, [createSafeEl("i", { class: "fas fa-hand-holding-dollar" }), document.createTextNode(" الدفع نقدياً عند الاستلام — لم يتم التحصيل بعد")]);
 
-    const paymentToggleBtn = isPaid
+    const canManageOrders = hasCurrentUserPerm("orders_manage");
+    const paymentToggleBtn = !canManageOrders
+      ? null
+      : (isPaid
       ? createSafeEl("button", {
           type: "button",
           class: "btn-secondary",
@@ -1407,7 +1534,7 @@ function renderAdminOrders(statusFilter = null) {
           class: "btn-primary",
           style: "font-size: 0.75rem; padding: 0.35rem 0.75rem; background: #10B981; border: none; font-weight: 800;",
           dataset: { action: "toggle-payment", orderId: String(order.id), payment: "collected" }
-        }, [createSafeEl("i", { class: "fas fa-check" }), document.createTextNode(" تسجيل استلام النقدية")]);
+        }, [createSafeEl("i", { class: "fas fa-check" }), document.createTextNode(" تسجيل استلام النقدية")]));
 
     // Items array extraction
     const items = Array.isArray(order.items) 
@@ -1494,45 +1621,52 @@ function renderAdminOrders(statusFilter = null) {
       ]);
     }));
 
-    // Sequential Action Buttons (Strict Next Stage + Controlled Exceptions)
+    // Sequential Action Buttons (Strict Next Stage + Controlled Exceptions; hidden if read-only orders_view)
     const stepActionNodes = [];
-    if (nextStepObj) {
+    if (!canManageOrders) {
       stepActionNodes.push(
-        createSafeEl("button", {
-          type: "button",
-          class: "btn-advance-stage",
-          dataset: { action: "advance-order-status", orderId: String(order.id), nextStatus: nextStepObj.key }
-        }, [
-          createSafeEl("i", { class: "fas fa-arrow-left" }),
-          createSafeEl("span", { textContent: ` الانتقال إلى: ${nextStepObj.label}` })
+        createSafeEl("span", { style: "font-size: 0.78rem; color: var(--text-muted); font-weight: 600;" }, [
+          createSafeEl("i", { class: "fas fa-eye", style: "margin-left: 0.35rem;" }),
+          document.createTextNode("عرض فقط (ليس لديك صلاحية تعديل مراحل الطلب)")
         ])
       );
-    }
-    if (normalizedStatus === "shipped") {
-      stepActionNodes.push(
-        createSafeEl("button", {
-          type: "button",
-          class: "btn-failed-stage",
-          dataset: { action: "advance-order-status", orderId: String(order.id), nextStatus: "failed" }
-        }, [
-          createSafeEl("i", { class: "fas fa-triangle-exclamation" }),
-          createSafeEl("span", { textContent: " تعذر التسليم" })
-        ])
-      );
-    }
-    if (isFailed) {
-      stepActionNodes.push(
-        createSafeEl("button", {
-          type: "button",
-          class: "btn-advance-stage",
-          dataset: { action: "advance-order-status", orderId: String(order.id), nextStatus: "shipped" }
-        }, [
-          createSafeEl("i", { class: "fas fa-rotate-right" }),
-          createSafeEl("span", { textContent: " إعادة محاولة التوصيل" })
-        ])
-      );
-    }
-    if (!isTerminal) {
+    } else if (!isTerminal) {
+      if (nextStepObj) {
+        stepActionNodes.push(
+          createSafeEl("button", {
+            type: "button",
+            class: "btn-advance-stage",
+            dataset: { action: "advance-order-status", orderId: String(order.id), nextStatus: nextStepObj.key }
+          }, [
+            createSafeEl("i", { class: "fas fa-arrow-left" }),
+            createSafeEl("span", { textContent: ` الانتقال إلى: ${nextStepObj.label}` })
+          ])
+        );
+      }
+      if (normalizedStatus === "shipped") {
+        stepActionNodes.push(
+          createSafeEl("button", {
+            type: "button",
+            class: "btn-failed-stage",
+            dataset: { action: "advance-order-status", orderId: String(order.id), nextStatus: "failed" }
+          }, [
+            createSafeEl("i", { class: "fas fa-triangle-exclamation" }),
+            createSafeEl("span", { textContent: " تعذر التسليم" })
+          ])
+        );
+      }
+      if (isFailed) {
+        stepActionNodes.push(
+          createSafeEl("button", {
+            type: "button",
+            class: "btn-advance-stage",
+            dataset: { action: "advance-order-status", orderId: String(order.id), nextStatus: "shipped" }
+          }, [
+            createSafeEl("i", { class: "fas fa-rotate-right" }),
+            createSafeEl("span", { textContent: " إعادة محاولة التوصيل" })
+          ])
+        );
+      }
       stepActionNodes.push(
         createSafeEl("button", {
           type: "button",
@@ -1978,6 +2112,64 @@ function initAdminEventDelegation() {
       case "back-to-step1": {
         e.preventDefault();
         backToStep1();
+        break;
+      }
+
+      case "open-sub-admin-login": {
+        e.preventDefault();
+        openSubAdminLoginStep();
+        break;
+      }
+
+      case "back-to-otp-step": {
+        e.preventDefault();
+        backToOtpStep();
+        break;
+      }
+
+      case "select-all-perms": {
+        e.preventDefault();
+        document.querySelectorAll('input[name="subAdminPerm"]').forEach(cb => { cb.checked = true; });
+        break;
+      }
+
+      case "clear-all-perms": {
+        e.preventDefault();
+        document.querySelectorAll('input[name="subAdminPerm"]').forEach(cb => { cb.checked = false; });
+        break;
+      }
+
+      case "cancel-sub-admin-edit": {
+        e.preventDefault();
+        resetSubAdminManageForm();
+        break;
+      }
+
+      case "refresh-sub-admins": {
+        e.preventDefault();
+        renderAdminSubAdmins();
+        break;
+      }
+
+      case "edit-sub-admin": {
+        e.preventDefault();
+        const subId = trigger.dataset.subAdminId;
+        if (subId) startEditSubAdmin(subId);
+        break;
+      }
+
+      case "toggle-sub-admin": {
+        e.preventDefault();
+        const subId = trigger.dataset.subAdminId;
+        const nextActive = trigger.dataset.nextActive === "true";
+        if (subId) toggleSubAdminActive(subId, nextActive);
+        break;
+      }
+
+      case "delete-sub-admin": {
+        e.preventDefault();
+        const subId = trigger.dataset.subAdminId;
+        if (subId) deleteSubAdminById(subId);
         break;
       }
 
@@ -3671,6 +3863,12 @@ function setupAdminListeners() {
 
   const otpForm = document.getElementById("adminOtpForm");
   if (otpForm) otpForm.addEventListener("submit", handleAdminOtpSubmit);
+
+  const subAdminLoginForm = document.getElementById("adminSubAdminForm");
+  if (subAdminLoginForm) subAdminLoginForm.addEventListener("submit", handleSubAdminLoginSubmit);
+
+  const subAdminManageForm = document.getElementById("adminSubAdminManageForm");
+  if (subAdminManageForm) subAdminManageForm.addEventListener("submit", handleSubAdminManageSubmit);
 
   const addProductForm = document.getElementById("adminAddProductForm");
   if (addProductForm) addProductForm.addEventListener("submit", handleAdminAddProductForm);
@@ -6035,6 +6233,373 @@ function exportAdminGoogleUsersCSV() {
   showToast("📥 تم تصدير بيانات العملاء إلى ملف CSV محصّن");
 }
 window.exportAdminGoogleUsersCSV = exportAdminGoogleUsersCSV;
+
+// =============================================================================
+// SUB-ADMIN LOGIN & SUPER ADMIN ACCOUNTS / PERMISSIONS MANAGEMENT
+// =============================================================================
+function openSubAdminLoginStep() {
+  const step2 = document.getElementById("adminAuthStep2");
+  const subStep = document.getElementById("adminAuthStepSubAdmin");
+  const errEl = document.getElementById("subAdminLoginError");
+  if (step2) step2.style.display = "none";
+  if (subStep) subStep.style.display = "block";
+  if (errEl) errEl.style.display = "none";
+  const uInput = document.getElementById("subAdminUsernameInput");
+  if (uInput) {
+    uInput.value = "";
+    setTimeout(() => uInput.focus(), 60);
+  }
+  const pInput = document.getElementById("subAdminPasswordInput");
+  if (pInput) pInput.value = "";
+}
+
+function backToOtpStep() {
+  const step2 = document.getElementById("adminAuthStep2");
+  const subStep = document.getElementById("adminAuthStepSubAdmin");
+  if (subStep) subStep.style.display = "none";
+  if (step2) step2.style.display = "block";
+}
+
+let isSubmittingSubAdminLogin = false;
+async function handleSubAdminLoginSubmit(e) {
+  if (e && typeof e.preventDefault === "function") e.preventDefault();
+  if (isSubmittingSubAdminLogin) return;
+
+  const usernameInput = document.getElementById("subAdminUsernameInput");
+  const passwordInput = document.getElementById("subAdminPasswordInput");
+  const errorEl = document.getElementById("subAdminLoginError");
+  const errorTextEl = document.getElementById("subAdminLoginErrorText") || errorEl;
+  const submitBtn = document.getElementById("subAdminLoginSubmitBtn");
+
+  const username = usernameInput ? usernameInput.value.trim() : "";
+  const password = passwordInput ? passwordInput.value.trim() : "";
+
+  if (!username || !password) {
+    if (errorEl) {
+      if (errorTextEl) errorTextEl.textContent = "يرجى إدخال اسم المستخدم وكلمة المرور";
+      errorEl.style.display = "flex";
+    }
+    return;
+  }
+
+  if (!activeAdminChallengeId) {
+    if (errorEl) {
+      if (errorTextEl) errorTextEl.textContent = "انتهت مهلة بوابة الدخول الأولى. يرجى إدخال رمز المرور الرئيسي مجدداً.";
+      errorEl.style.display = "flex";
+    }
+    backToStep1();
+    return;
+  }
+
+  isSubmittingSubAdminLogin = true;
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    const res = await fetch("/api/auth", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest"
+      },
+      body: JSON.stringify({
+        action: "sub_admin_login",
+        username,
+        password,
+        challengeId: activeAdminChallengeId,
+        rememberDevice: document.getElementById("subAdminRememberDevice")?.checked !== false
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+
+    if (res.ok && data.success) {
+      if (errorEl) errorEl.style.display = "none";
+      if (otpTimerInterval) clearInterval(otpTimerInterval);
+      activeAdminChallengeId = null;
+      if (usernameInput) usernameInput.value = "";
+      if (passwordInput) passwordInput.value = "";
+      unhideAdminDashboard(data.user);
+      showToast(data.message || `✅ مرحباً بك يا ${data.user?.name || username}`);
+    } else {
+      if (errorEl) {
+        if (errorTextEl) errorTextEl.textContent = data.error || "اسم المستخدم أو كلمة المرور غير صحيحة";
+        errorEl.style.display = "flex";
+      }
+      showToast(data.error || "⚠️ تعذر تسجيل الدخول");
+    }
+  } catch (err) {
+    if (errorEl) {
+      if (errorTextEl) errorTextEl.textContent = "تعذر الاتصال بخادم المصادقة";
+      errorEl.style.display = "flex";
+    }
+    showToast("⚠️ تعذر الاتصال بخادم المصادقة");
+  } finally {
+    isSubmittingSubAdminLogin = false;
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+function resetSubAdminManageForm() {
+  const form = document.getElementById("adminSubAdminManageForm");
+  if (form) form.reset();
+  const idEl = document.getElementById("manageSubAdminId");
+  const userEl = document.getElementById("manageSubAdminUsername");
+  const titleEl = document.getElementById("subAdminFormTitle");
+  const btnTextEl = document.getElementById("btnSaveSubAdminText");
+  const cancelBtn = document.getElementById("btnCancelSubAdminEdit");
+  const passLabel = document.getElementById("manageSubAdminPasswordLabel");
+
+  if (idEl) idEl.value = "";
+  if (userEl) userEl.disabled = false;
+  if (titleEl) titleEl.textContent = "إنشاء حساب أدمن فرعي وتحديد صلاحياته";
+  if (btnTextEl) btnTextEl.textContent = "إنشاء حساب الأدمن";
+  if (cancelBtn) cancelBtn.style.display = "none";
+  if (passLabel) {
+    safeClearContainer(passLabel);
+    passLabel.appendChild(document.createTextNode("كلمة المرور "));
+    passLabel.appendChild(createSafeEl("span", { class: "required-tag", textContent: "*" }));
+  }
+}
+
+function startEditSubAdmin(subAdminId) {
+  const item = cachedSubAdminsList.find(a => a && a.id === subAdminId);
+  if (!item) return;
+
+  const idEl = document.getElementById("manageSubAdminId");
+  const nameEl = document.getElementById("manageSubAdminDisplayName");
+  const userEl = document.getElementById("manageSubAdminUsername");
+  const passEl = document.getElementById("manageSubAdminPassword");
+  const titleEl = document.getElementById("subAdminFormTitle");
+  const btnTextEl = document.getElementById("btnSaveSubAdminText");
+  const cancelBtn = document.getElementById("btnCancelSubAdminEdit");
+  const passLabel = document.getElementById("manageSubAdminPasswordLabel");
+
+  if (idEl) idEl.value = item.id;
+  if (nameEl) nameEl.value = item.displayName || item.username || "";
+  if (userEl) {
+    userEl.value = item.username || "";
+    userEl.disabled = true;
+  }
+  if (passEl) passEl.value = "";
+  if (titleEl) titleEl.textContent = `تعديل صلاحيات وحساب: ${item.displayName || item.username} (@${item.username})`;
+  if (btnTextEl) btnTextEl.textContent = "حفظ التعديلات";
+  if (cancelBtn) cancelBtn.style.display = "inline-flex";
+  if (passLabel) {
+    safeClearContainer(passLabel);
+    passLabel.appendChild(document.createTextNode("كلمة مرور جديدة (اختياري — اتركها فارغة لعدم التغيير)"));
+  }
+
+  const permsSet = new Set(Array.isArray(item.permissions) ? item.permissions : []);
+  document.querySelectorAll('input[name="subAdminPerm"]').forEach(cb => {
+    cb.checked = permsSet.has(cb.value);
+  });
+
+  const pane = document.getElementById("adminPane_adminUsers");
+  if (pane) pane.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function renderAdminSubAdmins() {
+  if (!isCurrentUserSuperAdmin()) return;
+  const tbody = document.getElementById("adminSubAdminsTableBody");
+  if (!tbody) return;
+
+  safeClearContainer(tbody);
+  tbody.appendChild(createSafeEl("tr", {}, [
+    createSafeEl("td", { colspan: "4", style: "text-align: center; padding: 2rem; color: var(--text-muted);" }, [
+      createSafeEl("i", { class: "fas fa-spinner fa-spin", style: "margin-left: 0.45rem; color: var(--accent);" }),
+      document.createTextNode("جاري تحميل حسابات الأدمن...")
+    ])
+  ]));
+
+  try {
+    const res = await fetch("/api/admin-users", {
+      method: "GET",
+      credentials: "include",
+      cache: "no-store",
+      headers: { "Accept": "application/json", "X-Requested-With": "XMLHttpRequest" }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      safeClearContainer(tbody);
+      tbody.appendChild(createSafeEl("tr", {}, [
+        createSafeEl("td", { colspan: "4", style: "text-align: center; padding: 2rem; color: #DC2626;", textContent: data.error || "تعذر تحميل حسابات الأدمن" })
+      ]));
+      return;
+    }
+
+    cachedSubAdminsList = Array.isArray(data.admins) ? data.admins : [];
+    if (cachedSubAdminsList.length === 0) {
+      safeClearContainer(tbody);
+      tbody.appendChild(createSafeEl("tr", {}, [
+        createSafeEl("td", { colspan: "4", style: "text-align: center; padding: 2rem; color: var(--text-muted);", textContent: "لا توجد حسابات أدمن فرعية حتى الآن. يمكنك إنشاء أول حساب من النموذج أعلاه." })
+      ]));
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    cachedSubAdminsList.forEach(item => {
+      const isActive = item.active !== false;
+      const perms = Array.isArray(item.permissions) ? item.permissions : [];
+
+      const permsWrap = createSafeEl("div", { style: "display: flex; flex-wrap: wrap; gap: 0.3rem;" }, perms.map(p =>
+        createSafeEl("span", { class: "perm-pill-tag", textContent: ADMIN_PERM_LABELS[p] || p })
+      ));
+
+      const statusBadge = createSafeEl("span", {
+        style: isActive
+          ? "display: inline-flex; align-items: center; gap: 0.3rem; background: rgba(16,185,129,0.12); color: #047857; font-size: 0.76rem; font-weight: 800; padding: 3px 9px; border-radius: 999px;"
+          : "display: inline-flex; align-items: center; gap: 0.3rem; background: rgba(239,68,68,0.1); color: #B91C1C; font-size: 0.76rem; font-weight: 800; padding: 3px 9px; border-radius: 999px;"
+      }, [
+        createSafeEl("i", { class: `fas ${isActive ? "fa-circle-check" : "fa-ban"}` }),
+        document.createTextNode(isActive ? "مفعّل" : "معطّل")
+      ]);
+
+      const row = createSafeEl("tr", {}, [
+        createSafeEl("td", {}, [
+          createSafeEl("div", { style: "font-weight: 800; color: var(--text-main);", textContent: item.displayName || item.username }),
+          createSafeEl("div", { style: "font-size: 0.78rem; color: var(--text-muted); direction: ltr; text-align: right;", textContent: `@${item.username}` })
+        ]),
+        createSafeEl("td", {}, [statusBadge]),
+        createSafeEl("td", {}, [permsWrap]),
+        createSafeEl("td", {}, [
+          createSafeEl("div", { style: "display: flex; gap: 0.35rem; flex-wrap: wrap;" }, [
+            createSafeEl("button", {
+              type: "button",
+              class: "btn-secondary",
+              style: "font-size: 0.75rem; padding: 0.32rem 0.6rem;",
+              dataset: { action: "edit-sub-admin", subAdminId: item.id }
+            }, [createSafeEl("i", { class: "fas fa-pen" }), document.createTextNode(" تعديل")]),
+            createSafeEl("button", {
+              type: "button",
+              class: "btn-secondary",
+              style: `font-size: 0.75rem; padding: 0.32rem 0.6rem; color: ${isActive ? "#B45309" : "#059669"};`,
+              dataset: { action: "toggle-sub-admin", subAdminId: item.id, nextActive: isActive ? "false" : "true" }
+            }, [createSafeEl("i", { class: `fas ${isActive ? "fa-pause" : "fa-play"}` }), document.createTextNode(isActive ? " تعطيل" : " تفعيل")]),
+            createSafeEl("button", {
+              type: "button",
+              class: "btn-secondary",
+              style: "font-size: 0.75rem; padding: 0.32rem 0.6rem; color: #DC2626;",
+              dataset: { action: "delete-sub-admin", subAdminId: item.id }
+            }, [createSafeEl("i", { class: "fas fa-trash-alt" }), document.createTextNode(" حذف")])
+          ])
+        ])
+      ]);
+      frag.appendChild(row);
+    });
+
+    safeClearContainer(tbody);
+    tbody.appendChild(frag);
+  } catch (err) {
+    safeClearContainer(tbody);
+    tbody.appendChild(createSafeEl("tr", {}, [
+      createSafeEl("td", { colspan: "4", style: "text-align: center; padding: 2rem; color: #DC2626;", textContent: "تعذر الاتصال بالخادم" })
+    ]));
+  }
+}
+
+async function handleSubAdminManageSubmit(e) {
+  if (e && typeof e.preventDefault === "function") e.preventDefault();
+  if (!isCurrentUserSuperAdmin()) return;
+
+  const editId = (document.getElementById("manageSubAdminId")?.value || "").trim();
+  const displayName = (document.getElementById("manageSubAdminDisplayName")?.value || "").trim();
+  const username = (document.getElementById("manageSubAdminUsername")?.value || "").trim();
+  const password = (document.getElementById("manageSubAdminPassword")?.value || "").trim();
+  const permissions = Array.from(document.querySelectorAll('input[name="subAdminPerm"]:checked')).map(cb => cb.value);
+
+  if (!displayName) {
+    showToast("⚠️ يرجى إدخال الاسم المعروض");
+    return;
+  }
+  if (!editId && !username) {
+    showToast("⚠️ يرجى إدخال اسم المستخدم (Username)");
+    return;
+  }
+  if (!editId && password.length < 6) {
+    showToast("⚠️ كلمة المرور يجب أن تكون 6 أحرف على الأقل");
+    return;
+  }
+  if (permissions.length === 0) {
+    showToast("⚠️ يرجى تحديد صلاحية واحدة على الأقل لهذا الحساب");
+    return;
+  }
+
+  const btn = document.getElementById("btnSaveSubAdmin");
+  if (btn) btn.disabled = true;
+
+  try {
+    const isEdit = Boolean(editId);
+    const payload = isEdit
+      ? { id: editId, displayName, permissions, ...(password ? { password } : {}) }
+      : { displayName, username, password, permissions };
+
+    const res = await fetch("/api/admin-users", {
+      method: isEdit ? "PATCH" : "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest"
+      },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+
+    if (res.ok && data.success) {
+      showToast(`✅ ${data.message || (isEdit ? "تم تحديث الحساب بنجاح" : "تم إنشاء الحساب بنجاح")}`);
+      resetSubAdminManageForm();
+      await renderAdminSubAdmins();
+    } else {
+      showToast(`⚠️ ${data.error || "تعذر حفظ الحساب"}`);
+    }
+  } catch (err) {
+    showToast("⚠️ تعذر الاتصال بالخادم");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function toggleSubAdminActive(subAdminId, nextActive) {
+  if (!isCurrentUserSuperAdmin() || !subAdminId) return;
+  try {
+    const res = await fetch("/api/admin-users", {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+      body: JSON.stringify({ id: subAdminId, active: nextActive })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      showToast(nextActive ? "✅ تم تفعيل حساب الأدمن" : "⏸️ تم تعطيل حساب الأدمن");
+      await renderAdminSubAdmins();
+    } else {
+      showToast(`⚠️ ${data.error || "تعذر تغيير حالة الحساب"}`);
+    }
+  } catch (err) {
+    showToast("⚠️ تعذر الاتصال بالخادم");
+  }
+}
+
+async function deleteSubAdminById(subAdminId) {
+  if (!isCurrentUserSuperAdmin() || !subAdminId) return;
+  const item = cachedSubAdminsList.find(a => a && a.id === subAdminId);
+  if (!confirm(`هل أنت متأكد من حذف حساب الأدمن "${item ? item.displayName : subAdminId}" نهائياً؟`)) return;
+  try {
+    const res = await fetch(`/api/admin-users?id=${encodeURIComponent(subAdminId)}`, {
+      method: "DELETE",
+      credentials: "include",
+      headers: { "X-Requested-With": "XMLHttpRequest" }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      showToast(`✅ ${data.message || "تم حذف الحساب بنجاح"}`);
+      await renderAdminSubAdmins();
+    } else {
+      showToast(`⚠️ ${data.error || "تعذر حذف الحساب"}`);
+    }
+  } catch (err) {
+    showToast("⚠️ تعذر الاتصال بالخادم");
+  }
+}
 
 // =============================================================================
 // GLOBAL WINDOW PUBLIC EXPORT BRIDGES FOR TESTING & INTEROPERABILITY

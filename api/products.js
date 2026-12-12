@@ -17,6 +17,7 @@
 
 import {
   verifyAdminRequest,
+  hasAdminPermission,
   getAdminActor,
   recordAuditLog,
   sanitizePathId,
@@ -774,6 +775,16 @@ async function productsHandler(req, res, { requestId, safeBody } = {}) {
       });
     }
     const actor = getAdminActor(admin);
+    const requiredProductPerm = req.method === "POST"
+      ? ["products_add", "bulk_import"]
+      : ["products_manage", "bulk_import"];
+    if (!hasAdminPermission(admin, requiredProductPerm)) {
+      return res.status(403).json({
+        success: false,
+        code: "PERMISSION_DENIED",
+        error: "ليس لديك صلاحية تنفيذ هذا الإجراء على المنتجات والكتالوج."
+      });
+    }
 
     // -------------------------------------------------------------------------
     // 2. POST: Add Single Product (ADMIN ONLY)

@@ -117,6 +117,61 @@
             <i class="fas fa-arrow-right"></i> <span>تغيير رمز المرور</span>
           </button>
         </div>
+
+        <div style="margin-top: 1.25rem; padding-top: 1rem; border-top: 1px dashed rgba(148, 163, 184, 0.28); text-align: center;">
+          <button type="button" id="btnOpenSubAdminLogin" data-action="open-sub-admin-login" style="width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 0.55rem; background: rgba(255, 255, 255, 0.08); color: #F8FAFC; border: 1px solid rgba(197, 160, 89, 0.45); border-radius: 8px; padding: 0.72rem 1rem; font-size: 0.88rem; font-weight: 700; cursor: pointer; font-family: inherit;">
+            <i class="fas fa-user-gear" style="color: var(--accent);"></i>
+            <span>دخول أدمن فرعي (اسم مستخدم وكلمة مرور)</span>
+          </button>
+        </div>
+      </div>
+
+      
+      <div id="adminAuthStepSubAdmin" style="display: none;">
+        <div class="admin-auth-emblem" style="color: var(--accent); border-color: rgba(197, 160, 89, 0.45); background: rgba(197, 160, 89, 0.12);">
+          <i class="fas fa-user-lock"></i>
+        </div>
+        <h2 class="admin-auth-title" style="color: #F8FAFC;">دخول الأدمن الفرعي</h2>
+        <div class="admin-auth-subtitle" style="color: var(--accent);">الدخول حسب الصلاحيات الممنوحة من السوبر أدمن</div>
+
+        <p class="admin-auth-desc" style="margin-bottom: 1rem; line-height: 1.6;">
+          أدخل اسم المستخدم وكلمة المرور الخاصة بحسابك للدخول إلى لوحة التحكم بصلاحياتك المحددة:
+        </p>
+
+        <form id="adminSubAdminForm" method="post" autocomplete="off" novalidate style="display: flex; flex-direction: column; gap: 0.75rem; text-align: right;">
+          <div>
+            <label for="subAdminUsernameInput" style="display: block; font-size: 0.8rem; color: #CBD5E1; margin-bottom: 0.35rem; font-weight: 700;">اسم المستخدم (Username)</label>
+            <input type="text" id="subAdminUsernameInput" class="admin-pin-input" style="text-align: left; direction: ltr; letter-spacing: normal; font-size: 0.95rem; padding: 0.72rem 0.95rem;" placeholder="e.g. ahmed_sales" maxlength="32" autocomplete="username" required>
+          </div>
+          <div>
+            <label for="subAdminPasswordInput" style="display: block; font-size: 0.8rem; color: #CBD5E1; margin-bottom: 0.35rem; font-weight: 700;">كلمة المرور</label>
+            <input type="password" id="subAdminPasswordInput" class="admin-pin-input" style="text-align: left; direction: ltr; letter-spacing: normal; font-size: 0.95rem; padding: 0.72rem 0.95rem;" placeholder="••••••••" maxlength="128" autocomplete="current-password" required>
+          </div>
+
+          <label style="display: flex; align-items: center; gap: 0.55rem; padding: 0.55rem 0.75rem; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 8px; cursor: pointer; font-size: 0.8rem; color: #E2E8F0;">
+            <input type="checkbox" id="subAdminRememberDevice" checked style="width: 16px; height: 16px; accent-color: #10B981; cursor: pointer; flex-shrink: 0;">
+            <span>تذكر هذا الجهاز لمدة 30 يوماً</span>
+          </label>
+
+          <div id="subAdminLoginError" class="admin-pin-error" style="display: none;">
+            <i class="fas fa-circle-exclamation"></i>
+            <span id="subAdminLoginErrorText">بيانات الدخول غير صحيحة</span>
+          </div>
+
+          <button type="submit" id="subAdminLoginSubmitBtn" class="btn-primary" style="width: 100%; justify-content: center; padding: 0.85rem; font-size: 0.98rem; margin-top: 0.35rem;">
+            <i class="fas fa-right-to-bracket"></i>
+            <span>دخول لوحة التحكم</span>
+          </button>
+        </form>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1.15rem; font-size: 0.82rem;">
+          <button type="button" class="btn-text-link" data-action="back-to-otp-step" style="color: var(--accent);">
+            <i class="fas fa-shield-halved"></i> <span>العودة لكود السوبر أدمن (2FA)</span>
+          </button>
+          <button type="button" class="btn-text-link" data-action="back-to-step1" style="color: #94A3B8;">
+            <i class="fas fa-arrow-right"></i> <span>البداية</span>
+          </button>
+        </div>
       </div>
 
       <div style="margin-top: 1.5rem; border-top: 1px solid #334155; padding-top: 1rem; text-align: center;">
@@ -139,8 +194,9 @@
             </div>
           </a>
           <div>
-            <div style="display: flex; align-items: center; gap: 0.6rem;">
+            <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
               <h1 style="font-size: 1.25rem; font-weight: 800; color: #FFFFFF; margin: 0;">لوحة تحكم وسيستم معرض قاصد كريم</h1>
+              <span id="adminRoleBadge" style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.74rem; font-weight: 800; padding: 0.22rem 0.65rem; border-radius: 999px; background: rgba(197, 160, 89, 0.2); color: #FDE68A; border: 1px solid rgba(197, 160, 89, 0.45);">Super Admin</span>
             </div>
             <div style="font-size: 0.78rem; color: #94A3B8; margin-top: 0.2rem;">
               الفرع الرئيسي • الشيخ زايد • نظام إدارة المبيعات، المخزون، والطلبات الواردة
@@ -224,6 +280,10 @@
         <button class="admin-tab-btn" data-action="switch-tab" data-tab="backup">
           <i class="fas fa-shield-halved"></i>
           <span>النسخ الاحتياطي والاسترجاع</span>
+        </button>
+        <button class="admin-tab-btn" id="adminTabBtn_adminUsers" data-action="switch-tab" data-tab="adminUsers" style="display: none;">
+          <i class="fas fa-user-shield" style="color: var(--accent);"></i>
+          <span>إدارة الأدمن والصلاحيات</span>
         </button>
       </div>
     </nav>
@@ -1598,6 +1658,111 @@
               </thead>
               <tbody id="adminGoogleUsersListContainer"></tbody>
             </table>
+          </div>
+
+        </div>
+      </section>
+
+      
+      <section class="admin-tab-pane" id="adminPane_adminUsers">
+        <div style="max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.5rem;">
+          
+          <div style="background: #FFFFFF; padding: 2rem; border-radius: var(--radius-md); border: 1px solid var(--border-light); box-shadow: var(--shadow-subtle);">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; border-bottom: 1px solid var(--border-light); padding-bottom: 1rem; margin-bottom: 1.5rem;">
+              <div>
+                <span class="section-tag" style="background: rgba(197, 160, 89, 0.14); color: #926D32; border: 1px solid rgba(197, 160, 89, 0.35);">SUPER ADMIN EXCLUSIVE</span>
+                <h2 style="font-size: 1.35rem; font-weight: 800; color: var(--text-main); margin-top: 0.35rem; display: flex; align-items: center; gap: 0.6rem;">
+                  <i class="fas fa-user-shield" style="color: var(--accent);"></i>
+                  <span id="subAdminFormTitle">إنشاء حساب أدمن فرعي وتحديد صلاحياته</span>
+                </h2>
+                <p style="font-size: 0.85rem; color: var(--text-muted); margin-top: 0.2rem;">
+                  أنشئ حسابات أدمن عادية باسم مستخدم وكلمة مرور خاصة، وحدد بدقة الصلاحيات المسموح لكل حساب بالوصول إليها.
+                </p>
+              </div>
+              <button type="button" id="btnCancelSubAdminEdit" class="btn-secondary" data-action="cancel-sub-admin-edit" style="display: none; font-size: 0.82rem;">
+                <i class="fas fa-xmark"></i> <span>إلغاء التعديل</span>
+              </button>
+            </div>
+
+            <form id="adminSubAdminManageForm" autocomplete="off">
+              <input type="hidden" id="manageSubAdminId" value="">
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 1.25rem;">
+                <div class="form-group" style="margin: 0;">
+                  <label class="form-label" for="manageSubAdminDisplayName">الاسم المعروض <span class="required-tag">*</span></label>
+                  <input type="text" id="manageSubAdminDisplayName" class="form-input" placeholder="مثال: أحمد - مسؤول الطلبات" maxlength="80" required>
+                </div>
+                <div class="form-group" style="margin: 0;">
+                  <label class="form-label" for="manageSubAdminUsername">اسم المستخدم (Username) <span class="required-tag">*</span></label>
+                  <input type="text" id="manageSubAdminUsername" class="form-input" style="direction: ltr; text-align: left;" placeholder="ahmed_orders" maxlength="32" required>
+                </div>
+                <div class="form-group" style="margin: 0;">
+                  <label class="form-label" for="manageSubAdminPassword" id="manageSubAdminPasswordLabel">كلمة المرور <span class="required-tag">*</span></label>
+                  <input type="password" id="manageSubAdminPassword" class="form-input" style="direction: ltr; text-align: left;" placeholder="6 أحرف على الأقل" maxlength="128">
+                </div>
+              </div>
+
+              <div style="background: #F8FAFC; border: 1px solid var(--border-light); border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem;">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem;">
+                  <div style="font-weight: 800; font-size: 0.92rem; color: var(--text-main);">
+                    <i class="fas fa-list-check" style="color: var(--accent); margin-left: 0.4rem;"></i>
+                    الصلاحيات الممنوحة لهذا الحساب (علّم بصح على المسموح به):
+                  </div>
+                  <div style="display: flex; gap: 0.4rem;">
+                    <button type="button" class="btn-secondary" style="font-size: 0.76rem; padding: 0.3rem 0.65rem;" data-action="select-all-perms">تحديد الكل</button>
+                    <button type="button" class="btn-secondary" style="font-size: 0.76rem; padding: 0.3rem 0.65rem;" data-action="clear-all-perms">إلغاء الكل</button>
+                  </div>
+                </div>
+
+                <div id="subAdminPermissionsGrid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0.65rem;">
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="overview"> <span>نظرة عامة وتقرير المبيعات</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="orders_view"> <span>عرض سجل الطلبات الواردة</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="orders_manage"> <span>تحديث مراحل الطلبات وتحصيل النقدية</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="customers"> <span>عرض وتصدير سجل العملاء</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="products_add"> <span>إضافة وحدة إضاءة جديدة</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="products_manage"> <span>إدارة المخزون والكتالوج (تعديل/حذف)</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="bulk_import"> <span>استيراد شيت CSV</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="delivery_areas"> <span>مناطق ورسوم التوصيل</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="reviews"> <span>مراجعة وإدارة التقييمات</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="categories"> <span>إدارة أقسام المعرض</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="settings"> <span>أرقام التواصل وإعدادات المعرض</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="backup"> <span>النسخ الاحتياطي والاسترجاع</span></label>
+                  <label class="perm-check-card"><input type="checkbox" name="subAdminPerm" value="audit"> <span>سجل التدقيق والنشاطات الإدارية</span></label>
+                </div>
+              </div>
+
+              <div style="display: flex; justify-content: flex-end; gap: 0.6rem;">
+                <button type="submit" id="btnSaveSubAdmin" class="btn-primary" style="padding: 0.7rem 1.5rem; font-size: 0.9rem;">
+                  <i class="fas fa-user-plus"></i>
+                  <span id="btnSaveSubAdminText">إنشاء حساب الأدمن</span>
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div style="background: #FFFFFF; padding: 2rem; border-radius: var(--radius-md); border: 1px solid var(--border-light); box-shadow: var(--shadow-subtle);">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1.25rem;">
+              <h3 style="font-size: 1.15rem; font-weight: 800; color: var(--text-main); margin: 0;">
+                <i class="fas fa-users-gear" style="color: var(--accent); margin-left: 0.45rem;"></i>
+                حسابات الأدمن الفرعية المسجلة
+              </h3>
+              <button type="button" class="btn-secondary" style="font-size: 0.8rem; padding: 0.45rem 0.9rem;" data-action="refresh-sub-admins">
+                <i class="fas fa-rotate"></i> <span>تحديث القائمة</span>
+              </button>
+            </div>
+
+            <div style="overflow-x: auto; border: 1px solid var(--border-light); border-radius: 10px;">
+              <table class="admin-table" style="width: 100%; border-collapse: collapse;">
+                <thead>
+                  <tr>
+                    <th>الاسم واسم المستخدم</th>
+                    <th>الحالة</th>
+                    <th>الصلاحيات الممنوحة</th>
+                    <th style="width: 210px;">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody id="adminSubAdminsTableBody"></tbody>
+              </table>
+            </div>
           </div>
 
         </div>

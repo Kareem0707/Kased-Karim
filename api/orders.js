@@ -8,6 +8,7 @@ import { verifyTurnstile, extractTurnstileToken } from "../lib/turnstile.js";
 import { enforceRateLimit, getClientIp } from "../lib/rateLimit.js";
 import {
   verifyAdminRequest,
+  hasAdminPermission,
   getAdminActor,
   recordAuditLog,
   verifyCustomerRequest,
@@ -977,6 +978,13 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
         return res.status(401).json({
           success: false,
           error: "غير مصرح بالوصول. يلزم صلاحيات الإدارة لتعديل بيانات وحالة الطلبات."
+        });
+      }
+      if (!hasAdminPermission(admin, "orders_manage")) {
+        return res.status(403).json({
+          success: false,
+          code: "PERMISSION_DENIED",
+          error: "ليس لديك صلاحية تحديث مراحل الطلبات أو تسجيل السداد."
         });
       }
       const actor = getAdminActor(admin);

@@ -8,6 +8,15 @@ import {
   verifyAdminRequest,
   verifyAdminDeviceRequest,
   ADMIN_DEVICE_TTL_SEC,
+  ADMIN_PERMISSIONS_LIST,
+  isSuperAdmin,
+  sanitizeAdminPermissions,
+  normalizeSubAdminUsername,
+  fetchSubAdminById,
+  fetchSubAdminByUsername,
+  verifyCustomerPassword,
+  verifyStep1ChallengeGate,
+  recordAuditLog,
   verifyAdminPassword,
   checkAdminAuthConfigured,
   create2FAChallenge,
@@ -73,15 +82,68 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
     const buildCookie = (name, val, maxAgeSec) =>
       `${name}=${val}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${secureFlag}`;
 
+    // Helper to build authoritative user response object (Super Admin vs Sub-Admin)
+    const buildUserPayload = (tokenPayload, liveSubAdmin = null) => {
+      if (tokenPayload && tokenPayload.adminLevel === "sub_admin") {
+        const livePerms = liveSubAdmin
+          ? sanitizeAdminPermissions(liveSubAdmin.permissions)
+          : sanitizeAdminPermissions(tokenPayload.permissions);
+        return {
+          role: "admin",
+          adminLevel: "sub_admin",
+          isSuperAdmin: false,
+          subAdminId: tokenPayload.subAdminId || liveSubAdmin?.id || "",
+          username: tokenPayload.username || liveSubAdmin?.username || "",
+          name: (liveSubAdmin && liveSubAdmin.displayName) || tokenPayload.name || tokenPayload.username || "أدمن",
+          permissions: livePerms
+        };
+      }
+      return {
+        role: "admin",
+        adminLevel: "super_admin",
+        isSuperAdmin: true,
+        name: "Super Admin",
+        permissions: [...ADMIN_PERMISSIONS_LIST]
+      };
+    };
+
     // 1. GET / HEAD: Verify active session token (or seamlessly renew from Trusted Device cookie)
     if (req.method === "GET" || req.method === "HEAD") {
       const admin = verifyAdminRequest(req);
       if (admin) {
+        let liveSubAdmin = null;
+        if (admin.adminLevel === "sub_admin") {
+          liveSubAdmin = await fetchSubAdminById(admin.subAdminId);
+          if (!liveSubAdmin || liveSubAdmin.active === false) {
+            res.setHeader("Set-Cookie", [
+              buildCookie("kk_admin_token", "", 0),
+              buildCookie("kk_admin_device", "", 0)
+            ]);
+            return res.status(401).json({ authenticated: false, error: "تم تعطيل أو حذف هذا الحساب من قبل السوبر أدمن" });
+          }
+          // If permissions were modified by Super Admin, refresh session token immediately
+          const livePerms = sanitizeAdminPermissions(liveSubAdmin.permissions);
+          const tokenPerms = sanitizeAdminPermissions(admin.permissions);
+          if (JSON.stringify(livePerms) !== JSON.stringify(tokenPerms)) {
+            const refreshedTok = createAdminToken({
+              sub: `subadmin:${liveSubAdmin.id}`,
+              name: liveSubAdmin.displayName || liveSubAdmin.username,
+              username: liveSubAdmin.username,
+              adminLevel: "sub_admin",
+              subAdminId: liveSubAdmin.id,
+              permissions: livePerms,
+              ip: clientIp,
+              verified2FA: true,
+              trustedDevice: Boolean(admin.trustedDevice)
+            }, 2 * 60 * 60 * 1000);
+            res.setHeader("Set-Cookie", buildCookie("kk_admin_token", refreshedTok, 7200));
+          }
+        }
         const hasDeviceCookie = Boolean(extractCookie(req.headers["cookie"], "kk_admin_device"));
         return res.status(200).json({
           authenticated: true,
           trustedDevice: hasDeviceCookie,
-          user: { role: "admin", name: "Kased Karim Admin" },
+          user: buildUserPayload(admin, liveSubAdmin),
           expiresAt: admin.exp
         });
       }
@@ -89,22 +151,59 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
       // Auto-renew short-lived 2h session if this browser holds a valid 30-day Trusted Device cookie
       const trustedDevice = await verifyAdminDeviceRequest(req);
       if (trustedDevice) {
-        const primaryAdminEmail = trustedDevice.email || ADMIN_2FA_EMAILS[0] || "";
-        const renewedSessionToken = createAdminToken({
-          sub: trustedDevice.sub || "executive-admin",
-          name: trustedDevice.name || "Kased Karim Admin",
-          ...(primaryAdminEmail ? { email: primaryAdminEmail } : {}),
-          ip: clientIp,
-          verified2FA: true,
-          trustedDevice: true
-        }, 2 * 60 * 60 * 1000);
+        let liveSubAdmin = null;
+        let sessionClaims;
+        let deviceClaims;
 
-        // Sliding renewal for trusted device cookie (30 more days)
-        const refreshedDeviceToken = createAdminDeviceToken({
-          sub: trustedDevice.sub || "executive-admin",
-          name: trustedDevice.name || "Kased Karim Admin",
-          ...(primaryAdminEmail ? { email: primaryAdminEmail } : {})
-        }, req);
+        if (trustedDevice.adminLevel === "sub_admin") {
+          liveSubAdmin = await fetchSubAdminById(trustedDevice.subAdminId);
+          if (!liveSubAdmin || liveSubAdmin.active === false) {
+            res.setHeader("Set-Cookie", [
+              buildCookie("kk_admin_token", "", 0),
+              buildCookie("kk_admin_device", "", 0)
+            ]);
+            return res.status(401).json({ authenticated: false, error: "تم تعطيل أو حذف هذا الحساب من قبل السوبر أدمن" });
+          }
+          const livePerms = sanitizeAdminPermissions(liveSubAdmin.permissions);
+          sessionClaims = {
+            sub: `subadmin:${liveSubAdmin.id}`,
+            name: liveSubAdmin.displayName || liveSubAdmin.username,
+            username: liveSubAdmin.username,
+            adminLevel: "sub_admin",
+            subAdminId: liveSubAdmin.id,
+            permissions: livePerms,
+            ip: clientIp,
+            verified2FA: true,
+            trustedDevice: true
+          };
+          deviceClaims = {
+            sub: `subadmin:${liveSubAdmin.id}`,
+            name: liveSubAdmin.displayName || liveSubAdmin.username,
+            username: liveSubAdmin.username,
+            adminLevel: "sub_admin",
+            subAdminId: liveSubAdmin.id
+          };
+        } else {
+          const primaryAdminEmail = trustedDevice.email || ADMIN_2FA_EMAILS[0] || "";
+          sessionClaims = {
+            sub: trustedDevice.sub || "executive-admin",
+            name: trustedDevice.name || "Super Admin",
+            adminLevel: "super_admin",
+            ...(primaryAdminEmail ? { email: primaryAdminEmail } : {}),
+            ip: clientIp,
+            verified2FA: true,
+            trustedDevice: true
+          };
+          deviceClaims = {
+            sub: trustedDevice.sub || "executive-admin",
+            name: trustedDevice.name || "Super Admin",
+            adminLevel: "super_admin",
+            ...(primaryAdminEmail ? { email: primaryAdminEmail } : {})
+          };
+        }
+
+        const renewedSessionToken = createAdminToken(sessionClaims, 2 * 60 * 60 * 1000);
+        const refreshedDeviceToken = createAdminDeviceToken(deviceClaims, req);
 
         res.setHeader("Set-Cookie", [
           buildCookie("kk_admin_token", renewedSessionToken, 7200),
@@ -115,7 +214,7 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
           authenticated: true,
           trustedDevice: true,
           renewed: true,
-          user: { role: "admin", name: "Kased Karim Admin" },
+          user: buildUserPayload(sessionClaims, liveSubAdmin),
           expiresAt: Math.floor(Date.now() / 1000) + 7200
         });
       }
@@ -171,6 +270,109 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
         return res.status(429).json({
           success: false,
           error: `تم تجاوز الحد الأقصى لمحاولات الدخول من هذا العنوان. يرجى الانتظار ${ipLock.remainingSec || 60} ثانية.`
+        });
+      }
+
+      // =======================================================================
+      // STEP 2B: SUB-ADMIN LOGIN (AFTER PASSING STEP 1 MAIN GATE PASSWORD)
+      // =======================================================================
+      if (body.action === "sub_admin_login") {
+        const rawChallengeId = typeof body.challengeId === "string" ? body.challengeId.trim() : "";
+        const gateCheck = await verifyStep1ChallengeGate(rawChallengeId, clientIp);
+        if (!gateCheck.valid) {
+          return res.status(401).json({
+            success: false,
+            error: gateCheck.error === "expired"
+              ? "انتهت مهلة بوابة الدخول الأولى. يرجى إدخال رمز المرور الرئيسي مجدداً."
+              : "يرجى إدخال رمز المرور الرئيسي أولاً قبل تسجيل دخول الأدمن الفرعي."
+          });
+        }
+
+        const normUsername = normalizeSubAdminUsername(body.username);
+        const rawSubPass = typeof body.password === "string" ? body.password.normalize("NFKC").trim() : "";
+        if (!normUsername || !rawSubPass || rawSubPass.length > 128) {
+          await recordFailedRateLimitAttempt(clientIp, "admin_login_ip", 5, 15 * 60 * 1000);
+          return res.status(401).json({
+            success: false,
+            error: "اسم المستخدم أو كلمة المرور غير صحيحة"
+          });
+        }
+
+        const subAdmin = await fetchSubAdminByUsername(normUsername);
+        if (!subAdmin || subAdmin.active === false) {
+          await recordFailedRateLimitAttempt(clientIp, "admin_login_ip", 5, 15 * 60 * 1000);
+          await new Promise(r => setTimeout(r, 500));
+          return res.status(401).json({
+            success: false,
+            error: subAdmin && subAdmin.active === false
+              ? "هذا الحساب معطّل حالياً من قبل السوبر أدمن"
+              : "اسم المستخدم أو كلمة المرور غير صحيحة"
+          });
+        }
+
+        const passOk = await verifyCustomerPassword(rawSubPass, subAdmin.passwordHash, subAdmin.passwordSalt);
+        if (!passOk) {
+          await recordFailedRateLimitAttempt(clientIp, "admin_login_ip", 5, 15 * 60 * 1000);
+          await new Promise(r => setTimeout(r, 500));
+          return res.status(401).json({
+            success: false,
+            error: "اسم المستخدم أو كلمة المرور غير صحيحة"
+          });
+        }
+
+        // Burn Step 1 challenge and issue scoped sub-admin session JWT (+ optional 30d device cookie)
+        await burnChallenge(rawChallengeId);
+        await resetDistributedRateLimit(clientIp, "admin_login_ip");
+
+        const perms = sanitizeAdminPermissions(subAdmin.permissions);
+        const rememberDevice = body.rememberDevice !== false;
+        const token = createAdminToken({
+          sub: `subadmin:${subAdmin.id}`,
+          name: subAdmin.displayName || subAdmin.username,
+          username: subAdmin.username,
+          adminLevel: "sub_admin",
+          subAdminId: subAdmin.id,
+          permissions: perms,
+          ip: clientIp,
+          verified2FA: true,
+          trustedDevice: rememberDevice
+        }, 2 * 60 * 60 * 1000);
+
+        const cookiesToSet = [buildCookie("kk_admin_token", token, 7200)];
+        if (rememberDevice) {
+          const deviceToken = createAdminDeviceToken({
+            sub: `subadmin:${subAdmin.id}`,
+            name: subAdmin.displayName || subAdmin.username,
+            username: subAdmin.username,
+            adminLevel: "sub_admin",
+            subAdminId: subAdmin.id
+          }, req);
+          cookiesToSet.push(buildCookie("kk_admin_device", deviceToken, ADMIN_DEVICE_TTL_SEC));
+        } else {
+          cookiesToSet.push(buildCookie("kk_admin_device", "", 0));
+        }
+        res.setHeader("Set-Cookie", cookiesToSet);
+
+        await recordAuditLog({
+          action: "sub_admin_login",
+          entityType: "admin_user",
+          entityId: subAdmin.id,
+          entityName: subAdmin.username,
+          actor: `${subAdmin.displayName || subAdmin.username} (@${subAdmin.username})`,
+          details: `تسجيل دخول أدمن فرعي بنجاح (${perms.length} صلاحية)`
+        });
+
+        return res.status(200).json({
+          success: true,
+          trustedDevice: rememberDevice,
+          user: buildUserPayload({
+            adminLevel: "sub_admin",
+            subAdminId: subAdmin.id,
+            username: subAdmin.username,
+            name: subAdmin.displayName || subAdmin.username,
+            permissions: perms
+          }, subAdmin),
+          message: `مرحباً بك يا ${subAdmin.displayName || subAdmin.username}! تم تسجيل دخولك بنجاح.`
         });
       }
 
@@ -248,7 +450,8 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
         const rememberDevice = body.rememberDevice !== false;
         const token = createAdminToken({
           sub: "executive-admin",
-          name: "Kased Karim Admin",
+          name: "Super Admin",
+          adminLevel: "super_admin",
           ...(primaryAdminEmail ? { email: primaryAdminEmail } : {}),
           ip: clientIp,
           verified2FA: true,
@@ -259,7 +462,8 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
         if (rememberDevice) {
           const deviceToken = createAdminDeviceToken({
             sub: "executive-admin",
-            name: "Kased Karim Admin",
+            name: "Super Admin",
+            adminLevel: "super_admin",
             ...(primaryAdminEmail ? { email: primaryAdminEmail } : {})
           }, req);
           cookiesToSet.push(buildCookie("kk_admin_device", deviceToken, ADMIN_DEVICE_TTL_SEC));
@@ -273,7 +477,7 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
         return res.status(200).json({
           success: true,
           trustedDevice: rememberDevice,
-          user: { role: "admin", name: "Kased Karim Admin" },
+          user: buildUserPayload({ adminLevel: "super_admin", name: "Super Admin" }),
           message: rememberDevice
             ? "تم التحقق الأمني وحفظ هذا الجهاز بنجاح (لن تحتاج لتسجيل الدخول مجدداً عليه لمدة 30 يوماً)"
             : "تم التحقق الأمني بنجاح ومصادقة جلسة الإدارة"

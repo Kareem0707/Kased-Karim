@@ -4,6 +4,7 @@
 
 import {
   verifyAdminRequest,
+  hasAdminPermission,
   getAdminActor,
   recordAuditLog,
   sanitizePathId,
@@ -31,6 +32,13 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
     return res.status(401).json({
       success: false,
       error: "غير مصرح بالوصول. النسخ الاحتياطية واسترجاع البيانات تتطلب صلاحيات الإدارة العليا حصراً."
+    });
+  }
+  if (!hasAdminPermission(admin, "backup")) {
+    return res.status(403).json({
+      success: false,
+      code: "PERMISSION_DENIED",
+      error: "ليس لديك صلاحية الوصول إلى النسخ الاحتياطي والاسترجاع."
     });
   }
 

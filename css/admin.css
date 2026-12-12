@@ -2280,5 +2280,48 @@ body.is-admin-authenticated #adminPageRoot {
   }
 }
 
+/* ============================================================================
+   SUB-ADMIN PERMISSIONS CHECKLIST CARDS
+   ============================================================================ */
+.perm-check-card {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 8px;
+  padding: 0.6rem 0.8rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #1E293B;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.perm-check-card:hover {
+  border-color: var(--accent, #B38A49);
+  background: #FFFDF9;
+}
+
+.perm-check-card input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent, #B38A49);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.perm-pill-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: #F1F5F9;
+  color: #334155;
+  border: 1px solid #E2E8F0;
+}
+
 
 
