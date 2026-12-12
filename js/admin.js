@@ -10,33 +10,92 @@ window.formatPrice = window.formatPrice || function(num) {
   return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 };
 
-window.showToast = window.showToast || function(message, type = "info") {
+const ADMIN_MAX_VISIBLE_TOASTS = 2;
+
+window.showToast = window.showToast || function(message, type = "info", duration = 2800) {
   const container = document.getElementById("toastContainer");
   if (!container) return;
 
+  const msgText = String(message || "").trim();
+  if (!msgText) return;
+  const dismissMs = Number(duration) > 0 ? Number(duration) : 2800;
+
+  const scheduleDismiss = (toastEl) => {
+    if (toastEl._dismissTimer) clearTimeout(toastEl._dismissTimer);
+    if (toastEl._removeTimer) clearTimeout(toastEl._removeTimer);
+    toastEl._dismissTimer = setTimeout(() => {
+      toastEl.classList.remove("show");
+      toastEl._removeTimer = setTimeout(() => {
+        if (toastEl.parentNode) toastEl.remove();
+      }, 320);
+    }, dismissMs);
+  };
+
+  // Deduplicate identical active toast with counter badge
+  const existing = Array.from(container.children).find(
+    el => el && el.dataset && el.dataset.toastKey === msgText && !el.dataset.dismissing
+  );
+  if (existing) {
+    const nextCount = (parseInt(existing.dataset.toastCount || "1", 10) || 1) + 1;
+    existing.dataset.toastCount = String(nextCount);
+    let badge = existing.querySelector(".toast-count-badge");
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "toast-count-badge";
+      badge.textContent = `×${nextCount}`;
+      existing.appendChild(badge);
+    } else {
+      badge.textContent = `×${nextCount}`;
+    }
+    existing.classList.add("show");
+    existing.classList.remove("toast-bump");
+    void existing.offsetWidth;
+    existing.classList.add("toast-bump");
+    scheduleDismiss(existing);
+    return;
+  }
+
+  // Strictly cap visible toasts at 2 so they never cover the screen
+  while (container.children.length >= ADMIN_MAX_VISIBLE_TOASTS) {
+    const oldest = container.firstElementChild;
+    if (!oldest) break;
+    if (oldest._dismissTimer) clearTimeout(oldest._dismissTimer);
+    if (oldest._removeTimer) clearTimeout(oldest._removeTimer);
+    oldest.remove();
+  }
+
   const toast = document.createElement("div");
   toast.className = "toast";
+  toast.dataset.toastKey = msgText;
+  toast.dataset.toastCount = "1";
+  toast.title = "انقر للإغلاق";
 
   const icon = document.createElement("i");
-  const isError = type === "error" || (typeof message === "string" && (message.includes("خطأ") || message.includes("تعذر") || message.includes("❌")));
+  const isError = type === "error" || (msgText.includes("خطأ") || msgText.includes("تعذر") || msgText.includes("❌"));
   icon.className = isError ? "fas fa-circle-exclamation toast-icon" : "fas fa-check-circle toast-icon";
   if (isError) icon.style.color = "#EF4444";
 
   const span = document.createElement("span");
-  span.textContent = String(message || ""); // Strictly Safe Plain Text (Zero XSS)
+  span.textContent = msgText; // Strictly Safe Plain Text (Zero XSS)
 
   toast.appendChild(icon);
   toast.appendChild(span);
+  toast.addEventListener("click", () => {
+    toast.dataset.dismissing = "1";
+    if (toast._dismissTimer) clearTimeout(toast._dismissTimer);
+    toast.classList.remove("show");
+    toast._removeTimer = setTimeout(() => {
+      if (toast.parentNode) toast.remove();
+    }, 250);
+  });
+
   container.appendChild(toast);
 
   requestAnimationFrame(() => {
     toast.classList.add("show");
   });
 
-  setTimeout(() => {
-    toast.classList.remove("show");
-    setTimeout(() => toast.remove(), 400);
-  }, 3500);
+  scheduleDismiss(toast);
 };
 
 // =============================================================================

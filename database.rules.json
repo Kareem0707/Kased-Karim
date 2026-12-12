@@ -224,6 +224,11 @@
       ".write": false
     },
 
+    "admin_users": {
+      ".read": false,
+      ".write": false
+    },
+
     "_server_vault": {
       ".read": false,
       ".write": false
