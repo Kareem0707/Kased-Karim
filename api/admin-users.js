@@ -43,7 +43,7 @@ function sanitizeSubAdminForClient(u) {
 async function adminUsersHandler(req, res, { requestId } = {}) {
   if (setSecurityHeaders(req, res, { cacheControl: "no-store, no-cache, must-revalidate, private" })) return;
 
-  const allowed = await enforceRateLimit(req, res, req.method === "GET" ? "read" : "write");
+  const allowed = await enforceRateLimit(req, res, "read");
   if (!allowed) return;
 
   // Strict Super-Admin-Only Gate (OWASP API5: BFLA)
