@@ -64,16 +64,20 @@ services:
       - kased_internal_net
 
   # ---------------------------------------------------------------------------
-  # 3. Automated 4-Hour Database Backup Engine
+  # 3. Automated 4-Hour Database Backup Engine (SQLite Online .backup + Optional Postgres)
   # ---------------------------------------------------------------------------
   backup-service:
     image: alpine:3.20
     container_name: kased_backup_cron
     restart: unless-stopped
     depends_on:
+      app:
+        condition: service_started
       postgres:
         condition: service_healthy
     environment:
+      DB_ENGINE: ${DB_ENGINE:-sqlite}
+      SQLITE_DB_PATH: /data/kased_karim.db
       DB_HOST: postgres
       DB_PORT: 5432
       DB_NAME: ${DB_NAME:-kased_karim_db}
@@ -83,14 +87,15 @@ services:
       BACKUP_RETENTION_DAYS: 14
       TZ: Africa/Cairo
     volumes:
+      - sqlite_data:/data
       - ./backups:/backups
       - ./scripts/backup-db.sh:/usr/local/bin/backup-db.sh:ro
     entrypoint: >
       /bin/sh -c "
-      apk add --no-cache postgresql-client bash tzdata gzip curl &&
+      apk add --no-cache sqlite postgresql-client bash tzdata gzip curl &&
       cp /usr/share/zoneinfo/Africa/Cairo /etc/localtime &&
       echo '0 */4 * * * /bin/bash /usr/local/bin/backup-db.sh >> /backups/cron.log 2>&1' > /etc/crontabs/root &&
-      echo '▶ Starting Automated 4-Hour Database Backup Daemon...' &&
+      echo '▶ Starting Automated 4-Hour Database Backup Daemon (Engine: ${DB_ENGINE:-sqlite})...' &&
       /bin/bash /usr/local/bin/backup-db.sh &&
       crond -f -l 2
       "
