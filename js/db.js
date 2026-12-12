@@ -1854,7 +1854,7 @@ class KasedKarimDB {
         : 0);
 
     const newPoint = {
-      id: "RST-" + Date.now().toString().slice(-7),
+      id: "RST-" + Date.now().toString().slice(-7) + "-" + Math.floor(10 + Math.random() * 90),
       timestamp: Date.now(),
       dateFormatted: safeBackupData.dateFormatted || fallbackDate,
       timeFormatted: safeBackupData.timeFormatted || fallbackTime,
@@ -2027,7 +2027,15 @@ class KasedKarimDB {
     if (!point || !point.data) {
       return { success: false, error: "نقطة الاسترجاع غير موجودة" };
     }
-    return await this.restoreFromData(point.data, true);
+
+    // Automatically capture current live state as a safety restore point BEFORE restoring
+    let preRestorePoint = null;
+    try {
+      preRestorePoint = this.saveWebRestorePoint(`نسخة أمان تلقائية قبل استرجاع: ${point.label || pointId}`);
+    } catch (e) {}
+
+    const result = await this.restoreFromData(point.data, true);
+    return { ...result, preRestorePoint };
   }
 
   deleteWebRestorePoint(pointId) {

@@ -4812,15 +4812,15 @@ async function restoreWebPointById(pointId) {
   const point = points.find(p => p.id === pointId);
   if (!point) return;
 
-  const confirmMsg = `هل أنت متأكد من استرجاع البيانات إلى نقطة: "${point.label}" (${point.dateFormatted} - ${point.timeFormatted})؟\n\nسيتم استرجاع جميع المنتجات والطلبات والأقسام كما كانت في هذه اللحظة ومزامنتها سحابياً (يُنصح بتحميل نسخة احتياطية يدوية أولاً إن رغبت).`;
+  const confirmMsg = `هل أنت متأكد من استرجاع البيانات إلى نقطة: "${point.label}" (${point.dateFormatted} - ${point.timeFormatted})؟\n\nسيقوم النظام تلقائياً بحفظ نقطة استرجاع للوضع الحالي أولاً قبل تنفيذ الاسترجاع لضمان إمكانية التراجع في أي وقت.`;
   if (!confirm(confirmMsg)) return;
 
-  showToast("⏳ جاري استرجاع البيانات ومزامنة جميع الأجهزة سحابياً...");
+  showToast("⏳ جاري حفظ نقطة أمان للوضع الحالي ثم استرجاع البيانات ومزامنتها...");
 
   try {
     const res = await window.KK_DB.restoreFromWebPoint(pointId);
     if (res.success) {
-      showToast(`✅ تم استرجاع البيانات ومزامنتها بنجاح (${res.restoredCounts?.products || 0} منتج، ${res.restoredCounts?.orders || 0} طلب) على كافة الأجهزة!`);
+      showToast(`✅ تم حفظ نقطة أمان للوضع الحالي واسترجاع البيانات بنجاح (${res.restoredCounts?.products || 0} منتج، ${res.restoredCounts?.orders || 0} طلب)!`);
       renderAdminOverview();
       renderAdminOrders();
       renderAdminInventory();
@@ -4923,21 +4923,26 @@ async function applyFileRestore(e) {
     return;
   }
 
-  if (!confirm("تحذير: هل أنت متأكد من استرجاع بيانات هذا الملف بالكامل؟ سيتم استبدال البيانات الحالية ومزامنتها على كافة الأجهزة (يُنصح بتحميل نسخة يدوية حالية أولاً).")) {
+  if (!confirm("تحذير: هل أنت متأكد من استرجاع بيانات هذا الملف بالكامل؟\n\nسيقوم النظام تلقائياً بحفظ نقطة استرجاع للوضع الحالي أولاً قبل استبدال البيانات لضمان إمكانية التراجع في أي وقت.")) {
     return;
   }
 
   const restoredFileName = window.pendingFileBackupName || "backup.json";
-  showToast("⏳ جاري استرجاع البيانات من الملف ومزامنتها سحابياً...");
+  showToast("⏳ جاري حفظ نقطة أمان للوضع الحالي ثم استرجاع بيانات الملف...");
 
   try {
+    // Automatically save current live state as a safety restore point BEFORE overwriting
+    try {
+      window.KK_DB.saveWebRestorePoint(`نسخة أمان تلقائية قبل استرجاع ملف: ${restoredFileName}`);
+    } catch (preErr) {}
+
     const res = await window.KK_DB.restoreFromData(window.pendingFileBackupData, true);
     if (res.success) {
-      // Automatically register the restored file in Web Restore Points
+      // Also register the restored file in Web Restore Points
       try {
         window.KK_DB.saveWebRestorePoint(`نسخة مسترجعة من ملف: ${restoredFileName}`, window.pendingFileBackupData);
       } catch (rpErr) {}
-      showToast(`✅ تم استرجاع البيانات وإضافتها لنقاط الاسترجاع السريعة بنجاح (${res.restoredCounts?.products || 0} منتج، ${res.restoredCounts?.orders || 0} طلب)!`);
+      showToast(`✅ تم حفظ نقطة أمان للوضع الحالي واسترجاع بيانات الملف بنجاح (${res.restoredCounts?.products || 0} منتج، ${res.restoredCounts?.orders || 0} طلب)!`);
       cancelFileRestore();
       renderAdminOverview();
       renderAdminOrders();
