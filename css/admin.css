@@ -2096,4 +2096,189 @@ body.is-admin-authenticated #adminPageRoot {
   color: #FFFFFF;
 }
 
+/* ============================================================================
+   SEQUENTIAL ORDER LIFECYCLE STEPPER
+   ============================================================================ */
+.order-stepper-section {
+  background: #FAFAF9;
+  border: 1px solid #EFEAE1;
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  margin-bottom: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.order-stepper-track {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 0.4rem;
+  position: relative;
+}
+
+.order-step-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.35rem;
+  position: relative;
+}
+
+.order-step-dot {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  background: #E2E8F0;
+  color: #64748B;
+  border: 2px solid #CBD5E1;
+  transition: all 0.2s ease;
+}
+
+.order-step-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #64748B;
+  line-height: 1.25;
+}
+
+.order-step-item.is-done .order-step-dot {
+  background: #10B981;
+  border-color: #059669;
+  color: #FFFFFF;
+}
+
+.order-step-item.is-done .order-step-label {
+  color: #047857;
+  font-weight: 700;
+}
+
+.order-step-item.is-current .order-step-dot {
+  background: var(--accent, #B38A49);
+  border-color: #926D32;
+  color: #FFFFFF;
+  box-shadow: 0 0 0 4px rgba(179, 138, 73, 0.2);
+}
+
+.order-step-item.is-current .order-step-label {
+  color: #0F172A;
+  font-weight: 800;
+}
+
+.order-step-item.is-cancelled .order-step-dot {
+  background: #FEE2E2;
+  border-color: #FCA5A5;
+  color: #DC2626;
+}
+
+.order-step-item.is-failed .order-step-dot {
+  background: #FEF3C7;
+  border-color: #F59E0B;
+  color: #B45309;
+}
+
+.order-step-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  padding-top: 0.65rem;
+  border-top: 1px dashed #E2DDD5;
+}
+
+.btn-advance-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  background: #0F172A;
+  color: #FFFFFF;
+  border: none;
+  padding: 0.5rem 1.05rem;
+  border-radius: 7px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-advance-stage:hover {
+  background: var(--accent, #B38A49);
+  transform: translateY(-1px);
+}
+
+.btn-failed-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  background: #FFFBEB;
+  color: #B45309;
+  border: 1px solid #F59E0B;
+  padding: 0.48rem 0.9rem;
+  border-radius: 7px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-failed-stage:hover {
+  background: #FEF3C7;
+}
+
+.btn-cancel-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  background: #FFFFFF;
+  color: #DC2626;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  padding: 0.48rem 0.9rem;
+  border-radius: 7px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  margin-right: auto;
+}
+
+.btn-cancel-stage:hover {
+  background: #FEF2F2;
+  border-color: #DC2626;
+}
+
+.order-terminal-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  font-weight: 800;
+  padding: 0.42rem 0.85rem;
+  border-radius: 7px;
+}
+
+.order-terminal-lock.is-delivered {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.order-terminal-lock.is-cancelled {
+  background: rgba(239, 68, 68, 0.1);
+  color: #B91C1C;
+}
+
+@media (max-width: 768px) {
+  .order-stepper-track {
+    grid-template-columns: repeat(3, 1fr);
+    row-gap: 0.75rem;
+  }
+  .btn-cancel-stage {
+    margin-right: 0;
+  }
+}
+
+
 

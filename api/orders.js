@@ -43,8 +43,10 @@ const SUPPORTED_DELIVERY_AREAS = {
 // Allowed State Machine Transitions for Administrative Order Status Updates (Axis 4)
 const VALID_ORDER_STATUSES = new Set([
   "received",
+  "pending",
   "confirmed",
   "preparing",
+  "processing",
   "packed",
   "shipped",
   "delivered",
@@ -52,6 +54,25 @@ const VALID_ORDER_STATUSES = new Set([
   "cancelled",
   "failed"
 ]);
+
+function normalizeOrderStatus(rawStatus) {
+  const s = String(rawStatus || "received").trim().toLowerCase();
+  if (s === "pending") return "received";
+  if (s === "processing") return "preparing";
+  if (s === "completed") return "delivered";
+  return s;
+}
+
+const ALLOWED_ORDER_TRANSITIONS = {
+  received:  ["confirmed", "cancelled"],
+  confirmed: ["preparing", "cancelled"],
+  preparing: ["packed", "cancelled"],
+  packed:    ["shipped", "cancelled"],
+  shipped:   ["delivered", "failed", "cancelled"],
+  failed:    ["shipped", "cancelled"],
+  delivered: [],
+  cancelled: []
+};
 
 // Update Global Sync Metadata
 async function bumpSyncMetadata(actionType = "order_update") {
@@ -1024,15 +1045,42 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
       const patchTime = body.updatedAt || Date.now();
       const patchData = { updatedAt: patchTime };
 
-      // State Machine Validation (Axis 4)
+      // Strict Sequential State Machine Validation (Axis 4)
       if (body.status !== undefined) {
-        const targetStatus = String(body.status).trim().toLowerCase();
-        if (!VALID_ORDER_STATUSES.has(targetStatus)) {
+        const rawTarget = String(body.status).trim().toLowerCase();
+        if (!VALID_ORDER_STATUSES.has(rawTarget)) {
           return res.status(400).json({
             success: false,
-            error: `حالة الطلب غير صالحة: '${targetStatus}'.`
+            error: `حالة الطلب غير صالحة: '${rawTarget}'.`
           });
         }
+        const targetStatus = normalizeOrderStatus(rawTarget);
+
+        // Fetch authoritative current order state to enforce sequential transitions
+        const existingRes = await firebaseFetch(buildSafeRtdbPath("orders", safeId), {
+          method: "GET",
+          cache: "no-store"
+        });
+        if (existingRes.ok) {
+          const existingOrder = await existingRes.json();
+          if (existingOrder && typeof existingOrder === "object") {
+            const currentStatus = normalizeOrderStatus(existingOrder.status);
+            if (currentStatus !== targetStatus) {
+              const allowedNext = ALLOWED_ORDER_TRANSITIONS[currentStatus] || [];
+              if (!allowedNext.includes(targetStatus)) {
+                return res.status(409).json({
+                  success: false,
+                  code: "INVALID_STATUS_TRANSITION",
+                  currentStatus,
+                  targetStatus,
+                  allowedNext,
+                  error: `انتقال غير مسموح به لحالة الطلب: لا يمكن الانتقال مباشرة من '${currentStatus}' إلى '${targetStatus}'. يجب الالتزام بالمراحل المتتابعة.`
+                });
+              }
+            }
+          }
+        }
+
         patchData.status = targetStatus;
       }
 
@@ -1089,11 +1137,19 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
     }
 
     // -------------------------------------------------------------------------
-    // 4. DELETE: Strict 2-Layer Order Deletion Engine (ADMIN ONLY)
-    //    Layer 1: Financial & Fulfillment Guard (409 Conflict if paid/fulfilled/linked to sales)
-    //    Layer 2: Mandatory Soft Delete (deleted_at + deleted_by; NEVER Hard Delete)
+    // 4. DELETE: Order Deletion Disabled (Accounting & Audit Trail Protection)
     // -------------------------------------------------------------------------
     if (req.method === "DELETE") {
+      res.setHeader("Allow", "GET, POST, PATCH, PUT, OPTIONS");
+      return res.status(405).json({
+        success: false,
+        code: "ORDER_DELETE_DISABLED",
+        error: "حذف الطلبات معطل تماماً لحماية السجلات المحاسبية والتدقيق. يرجى استخدام حالة 'ملغي' أو 'تعذر التسليم' بدلاً من الحذف."
+      });
+    }
+
+    // Legacy unreachable block removed — keeping PUT below
+    if (false) {
       const admin = verifyAdminRequest(req);
       if (!admin) {
         return res.status(401).json({
@@ -1328,7 +1384,7 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
 }
 
 export default withApiHardening(ordersHandler, {
-  allowedMethods: ["GET", "POST", "PATCH", "PUT", "DELETE"],
+  allowedMethods: ["GET", "POST", "PATCH", "PUT"],
   maxBodyBytes: 128 * 1024,
   maxDepth: 6,
   maxKeys: 500,

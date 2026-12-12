@@ -98,6 +98,11 @@
             <span id="adminOtpErrorText">كود التحقق غير صحيح</span>
           </div>
 
+          <label style="display: flex; align-items: center; gap: 0.55rem; margin-top: 0.9rem; padding: 0.6rem 0.75rem; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 8px; cursor: pointer; font-size: 0.82rem; color: #E2E8F0; text-align: right;">
+            <input type="checkbox" id="adminRememberDevice" checked style="width: 16px; height: 16px; accent-color: #10B981; cursor: pointer; flex-shrink: 0;">
+            <span>تذكر هذا الجهاز (عدم طلب تسجيل الدخول مجدداً على هذا الجهاز لمدة 30 يوماً)</span>
+          </label>
+
           <button type="submit" id="adminOtpSubmitBtn" class="btn-primary" style="width: 100%; justify-content: center; padding: 0.85rem; font-size: 1rem; margin-top: 1rem; background: linear-gradient(135deg, #10B981, #059669);">
             <i class="fas fa-shield-check"></i>
             <span>تأكيد ومصادقة جهاز الإدارة</span>
@@ -180,9 +185,9 @@
           <span class="admin-badge-count" id="adminHeaderBadge" style="position: static; margin-right: 0.35rem; display: inline-flex;">0</span>
         </button>
         <button class="admin-tab-btn" data-action="switch-tab" data-tab="googleUsers">
-          <i class="fab fa-google" style="color: #4285F4;"></i>
-          <span>عملاء Google والويب</span>
-          <span class="admin-badge-count" id="adminUsersCountBadge" style="position: static; margin-right: 0.35rem; display: none; background: #4285F4;">0</span>
+          <i class="fas fa-users"></i>
+          <span>سجل العملاء</span>
+          <span class="admin-badge-count" id="adminUsersCountBadge" style="position: static; margin-right: 0.35rem; display: none;">0</span>
         </button>
         <button class="admin-tab-btn" data-action="switch-tab" data-tab="addProduct">
           <i class="fas fa-plus-circle"></i>
@@ -276,8 +281,40 @@
               <i class="fas fa-fire" style="color: var(--accent);"></i>
               <span>الوحدات الأكثر مبيعاً وإقبالاً (Best Sellers)</span>
             </div>
-            <span style="font-size: 0.8rem; color: var(--text-muted);">مرتبة تلقائياً حسب حجم المبيعات الفعلي</span>
+            <span id="salesReportSummaryText" style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted);">مرتبة تلقائياً حسب حجم المبيعات الفعلي</span>
           </div>
+
+          <div class="sales-filter-bar" style="display: flex; flex-wrap: wrap; gap: 0.65rem; align-items: center; background: #F8FAFC; border: 1px solid var(--border-light); border-radius: 10px; padding: 0.85rem 1rem; margin-bottom: 1rem;">
+            <div style="position: relative; flex: 1 1 220px; min-width: 190px;">
+              <i class="fas fa-search" style="position: absolute; right: 0.8rem; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: 0.82rem;"></i>
+              <input type="text" id="salesReportSearchInput" placeholder="بحث باسم وحدة الإضاءة أو التصنيف..." style="width: 100%; border: 1px solid var(--border-light); background: #FFFFFF; padding: 0.48rem 2.2rem 0.48rem 0.75rem; border-radius: 7px; font-size: 0.83rem; font-family: inherit;">
+            </div>
+
+            <select id="salesReportCategoryFilter" class="custom-select" style="padding: 0.48rem 0.8rem; font-size: 0.82rem; min-width: 150px;">
+              <option value="all">جميع التصنيفات</option>
+            </select>
+
+            <select id="salesReportDateFilter" class="custom-select" style="padding: 0.48rem 0.8rem; font-size: 0.82rem; min-width: 135px;">
+              <option value="all">كل الفترات</option>
+              <option value="today">اليوم</option>
+              <option value="7d">آخر 7 أيام</option>
+              <option value="month">هذا الشهر</option>
+              <option value="year">هذا العام</option>
+            </select>
+
+            <select id="salesReportSortFilter" class="custom-select" style="padding: 0.48rem 0.8rem; font-size: 0.82rem; min-width: 165px;">
+              <option value="sales_desc">الأكثر مبيعاً (الكمية)</option>
+              <option value="revenue_desc">الأعلى عائداً (ج.م)</option>
+              <option value="price_desc">السعر: الأعلى أولاً</option>
+              <option value="price_asc">السعر: الأقل أولاً</option>
+            </select>
+
+            <button type="button" id="btnResetSalesReportFilters" class="btn-secondary" data-action="reset-sales-filters" style="padding: 0.48rem 0.85rem; font-size: 0.8rem;">
+              <i class="fas fa-rotate-left"></i>
+              <span>إعادة تعيين</span>
+            </button>
+          </div>
+
           <div style="overflow-x: auto;">
             <table class="best-sellers-table">
               <thead>
@@ -376,8 +413,8 @@
                 </div>
 
                 
+                <input type="file" id="adminUnitFileInput" accept="image/*" style="display: none;">
                 <div class="drop-zone-container" id="adminImageDropZone" data-action="trigger-file-input" data-target="adminUnitFileInput">
-                  <input type="file" id="adminUnitFileInput" accept="image/*" style="display: none;">
                   
                   <div class="drop-zone-prompt" id="dropZonePrompt">
                     <div class="drop-zone-icon">
@@ -416,8 +453,8 @@
                   <span>صورة ثانوية إضافية</span>
                   <span class="optional-tag">(اختياري)</span>
                 </label>
+                <input type="file" id="adminSecFileInput" accept="image/*" style="display: none;">
                 <div class="secondary-drop-zone" id="adminSecDropZone" data-action="trigger-file-input" data-target="adminSecFileInput">
-                  <input type="file" id="adminSecFileInput" accept="image/*" style="display: none;">
                   <div id="secDropPrompt" class="sec-drop-prompt">
                     <i class="fas fa-plus-circle" style="color: var(--accent); font-size: 1.2rem;"></i>
                     <span style="font-size: 0.85rem; color: var(--text-muted);">اسحب صورة إضافية هنا أو انقر للاختيار (اختياري)</span>
@@ -1176,11 +1213,14 @@
                     <span id="backupFileNameDisplay" style="font-weight: 700; color: #FFFFFF;"></span>
                   </div>
                   <div id="backupFileStatsDisplay" style="font-size: 0.85rem; color: #CBD5E1; margin-top: 0.75rem;"></div>
-                  <div style="display: flex; gap: 0.75rem; justify-content: center; margin-top: 1rem;">
-                    <button type="button" class="btn-primary" style="background: #10B981; border: none;" data-action="apply-file-restore">
+                  <div style="display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; margin-top: 1rem;">
+                    <button type="button" class="btn-primary" style="background: #10B981; color: #FFFFFF; border: none;" data-action="apply-file-restore">
                       <i class="fas fa-arrow-rotate-left"></i> تأكيد استرجاع هذه البيانات
                     </button>
-                    <button type="button" class="btn-secondary" style="color: #FFFFFF; border-color: rgba(255,255,255,0.3);" data-action="cancel-file-restore">
+                    <button type="button" class="btn-primary" style="background: rgba(245, 158, 11, 0.2); color: #FDE68A; border: 1px solid rgba(245, 158, 11, 0.55);" data-action="save-file-as-restore-point">
+                      <i class="fas fa-bookmark"></i> إضافة لنقاط الاسترجاع السريعة
+                    </button>
+                    <button type="button" class="btn-secondary" style="background: rgba(255, 255, 255, 0.14); color: #FFFFFF; border: 1px solid rgba(255, 255, 255, 0.38); font-weight: 700;" data-action="cancel-file-restore">
                       إلغاء
                     </button>
                   </div>
@@ -1322,23 +1362,6 @@
           </div>
 
           
-          <div style="background: #FFFBEB; border: 1px solid #FDE68A; border-radius: var(--radius-md); padding: 1.5rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem;">
-            <div>
-              <div style="font-weight: 800; color: #92400E; font-size: 0.95rem;">
-                <i class="fas fa-triangle-exclamation" style="margin-left: 0.4rem;"></i>
-                إعادة ضبط المصنع الافتراضي (Factory Reset)
-              </div>
-              <div style="font-size: 0.82rem; color: #78350F; margin-top: 0.25rem;">
-                في حال حدوث أي خطأ جسيم، يمكنك إعادة الموقع لحالته الأصلية الافتراضية (يُنصح بتحميل نسخة احتياطية يدوية أولاً قبل التنفيذ).
-              </div>
-            </div>
-
-            <button type="button" class="btn-secondary" style="background: #FFFFFF; border-color: #F59E0B; color: #B45309; font-weight: 700; font-size: 0.85rem; padding: 0.55rem 1.15rem;" data-action="factory-reset">
-              <i class="fas fa-rotate-left"></i>
-              <span>استعادة ضبط المصنع</span>
-            </button>
-          </div>
-
         </div>
       </section>
 
@@ -1530,20 +1553,17 @@
 
       
       <section class="admin-tab-pane" id="adminPane_googleUsers">
-        <div style="max-width: 1140px; margin: 0 auto; background: #FFFFFF; padding: 2.25rem; border-radius: var(--radius-md); border: 1px solid var(--border-light); box-shadow: var(--shadow-subtle);">
+        <div style="max-width: 1140px; margin: 0 auto; background: #FFFFFF; padding: 2rem; border-radius: var(--radius-md); border: 1px solid var(--border-light); box-shadow: var(--shadow-subtle);">
           
-          
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap; gap: 1rem; border-bottom: 1px solid var(--border-light); padding-bottom: 1.25rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 1rem; border-bottom: 1px solid var(--border-light); padding-bottom: 1rem;">
             <div>
-              <span class="section-tag" style="background: rgba(66,133,244,0.1); color: #1a73e8; border: 1px solid rgba(66,133,244,0.25);">
-                <i class="fab fa-google"></i> GOOGLE & WEB CUSTOMERS DIRECTORY
-              </span>
-              <h2 style="font-size: 1.45rem; font-weight: 800; color: var(--text-main); margin-top: 0.4rem; display: flex; align-items: center; gap: 0.65rem;">
-                <i class="fas fa-users-viewfinder" style="color: var(--accent);"></i>
-                <span>سجل عملاء ومستخدمي الموقع المسجلين</span>
+              <h2 style="font-size: 1.35rem; font-weight: 800; color: var(--text-main); display: flex; align-items: center; gap: 0.6rem;">
+                <i class="fas fa-users" style="color: var(--accent);"></i>
+                <span>سجل العملاء</span>
+                <span id="kpiGoogleUsersTotal" style="font-size: 0.8rem; font-weight: 700; background: #F1F5F9; color: #334155; padding: 0.2rem 0.65rem; border-radius: 999px;">0</span>
               </h2>
-              <p style="font-size: 0.88rem; color: var(--text-muted); margin-top: 0.25rem;">
-                عرض بطاقات تفاعلية لكافة حسابات Google والإيميلات المسجلة على المنصة مع صور البروفايل، التوقيت، وحالة الحساب.
+              <p style="font-size: 0.85rem; color: var(--text-muted); margin-top: 0.2rem;">
+                جدول بيانات العملاء المسجلين على الموقع.
               </p>
             </div>
             
@@ -1557,38 +1577,27 @@
             </div>
           </div>
 
-          
-          <div class="admin-kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 1.75rem;">
-            <div class="admin-kpi-card accent-blue">
-              <div class="kpi-title">إجمالي العملاء المسجلين</div>
-              <div class="kpi-value" id="kpiGoogleUsersTotal">0</div>
-            </div>
-            <div class="admin-kpi-card accent-green">
-              <div class="kpi-title">توثيق رسمي Google OAuth</div>
-              <div class="kpi-value" id="kpiGoogleUsersVerified">0</div>
-            </div>
-            <div class="admin-kpi-card accent-gold">
-              <div class="kpi-title">مسجلون جدد اليوم</div>
-              <div class="kpi-value" id="kpiGoogleUsersToday">0</div>
+          <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1.25rem; max-width: 420px;">
+            <div style="position: relative; flex: 1;">
+              <i class="fas fa-search" style="position: absolute; right: 0.85rem; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: 0.85rem;"></i>
+              <input type="text" id="adminGoogleUsersSearchInput" placeholder="بحث بالاسم أو البريد الإلكتروني أو الهاتف..." style="width: 100%; border: 1px solid var(--border-light); background: #F8FAFC; padding: 0.55rem 2.3rem 0.55rem 0.85rem; border-radius: 8px; font-size: 0.85rem; font-family: inherit;">
             </div>
           </div>
 
-          
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap; gap: 0.75rem; background: #F8FAFC; padding: 0.85rem 1.25rem; border-radius: var(--radius-sm); border: 1px solid var(--border-light);">
-            <div style="display: flex; align-items: center; gap: 0.5rem; flex: 1; max-width: 380px;">
-              <i class="fas fa-search" style="color: var(--text-muted);"></i>
-              <input type="text" id="adminGoogleUsersSearchInput" placeholder="بحث بالاسم أو البريد الإلكتروني أو الهاتف..." style="width: 100%; border: 1px solid var(--border-light); background: #FFFFFF; padding: 0.45rem 0.85rem; border-radius: 6px; font-size: 0.85rem; font-family: inherit;" >
-            </div>
-            <div style="display: flex; gap: 0.4rem; align-items: center;">
-              <button type="button" class="btn-secondary is-active-user-filter" data-user-filter="all" style="font-size: 0.8rem; padding: 0.4rem 0.8rem;" data-action="filter-google-users" data-filter="all">الكل</button>
-              <button type="button" class="btn-secondary" data-user-filter="google" style="font-size: 0.8rem; padding: 0.4rem 0.8rem;" data-action="filter-google-users" data-filter="google"><i class="fab fa-google" style="color: #4285F4; margin-left: 3px;"></i> Google فقط</button>
-              <button type="button" class="btn-secondary" data-user-filter="local" style="font-size: 0.8rem; padding: 0.4rem 0.8rem;" data-action="filter-google-users" data-filter="local">تسجيل محلي</button>
-            </div>
-          </div>
-
-          
-          <div id="adminGoogleUsersListContainer" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1.25rem;">
-            
+          <div style="overflow-x: auto; border: 1px solid var(--border-light); border-radius: 10px;">
+            <table class="admin-table" style="width: 100%; border-collapse: collapse;">
+              <thead>
+                <tr>
+                  <th style="width: 52px;">#</th>
+                  <th>الاسم</th>
+                  <th>البريد الإلكتروني</th>
+                  <th>رقم الهاتف</th>
+                  <th>تاريخ التسجيل</th>
+                  <th style="width: 150px;">إجراءات</th>
+                </tr>
+              </thead>
+              <tbody id="adminGoogleUsersListContainer"></tbody>
+            </table>
           </div>
 
         </div>

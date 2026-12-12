@@ -33,6 +33,17 @@ export function getAdminSigningKeys() {
   return secrets.map(sec => crypto.createHmac("sha256", sec).update("kased_karim_admin_jwt_domain_v2").digest());
 }
 
+export function getAdminDeviceSigningKey() {
+  const master = getMasterJwtSecret();
+  if (!master) return null;
+  return crypto.createHmac("sha256", master).update("kased_karim_admin_device_domain_v2").digest();
+}
+
+export function getAdminDeviceSigningKeys() {
+  const secrets = getMasterJwtSecrets();
+  return secrets.map(sec => crypto.createHmac("sha256", sec).update("kased_karim_admin_device_domain_v2").digest());
+}
+
 export function getCustomerSigningKey() {
   const customCustSecrets = (process.env.CUSTOMER_JWT_SECRET || "").split(",").map(s => s.trim()).filter(s => s.length >= 32);
   if (customCustSecrets.length > 0) {
@@ -1467,6 +1478,67 @@ export function verifyAdminRequest(req) {
   }
 
   return null;
+}
+
+// -----------------------------------------------------------------------------
+// TRUSTED ADMIN DEVICE PERSISTENCE (30-DAY HTTPONLY COOKIE + UA BINDING)
+// -----------------------------------------------------------------------------
+export const ADMIN_DEVICE_TTL_SEC = 30 * 24 * 60 * 60; // 30 days
+
+export function hashDeviceUserAgent(req) {
+  const ua = String((req && req.headers && (req.headers["user-agent"] || req.headers["User-Agent"])) || "")
+    .trim()
+    .slice(0, 512);
+  return crypto.createHash("sha256").update(ua).digest("hex").slice(0, 32);
+}
+
+export function createAdminDeviceToken(payload = {}, req = null) {
+  const key = getAdminDeviceSigningKey();
+  const uaHash = hashDeviceUserAgent(req);
+  return signJwt({
+    payload: {
+      ...payload,
+      verified2FA: true,
+      trustedDevice: true,
+      uaHash
+    },
+    key,
+    role: "admin",
+    aud: "admin_device",
+    maxTtlSec: ADMIN_DEVICE_TTL_SEC
+  });
+}
+
+export async function verifyAdminDeviceRequest(req) {
+  if (!req || !req.headers) return null;
+  const cookieHeader = req.headers["cookie"];
+  const deviceToken = extractCookie(cookieHeader, "kk_admin_device");
+  if (!deviceToken) return null;
+
+  const keys = getAdminDeviceSigningKeys();
+  const payload = verifyJwt({
+    token: deviceToken,
+    keys,
+    expectedRole: "admin",
+    expectedAud: "admin_device",
+    maxTtlSec: ADMIN_DEVICE_TTL_SEC
+  });
+  if (!payload || payload.verified2FA !== true || payload.trustedDevice !== true) {
+    return null;
+  }
+
+  // Bind trusted device cookie to the same browser User-Agent
+  const expectedUaHash = hashDeviceUserAgent(req);
+  if (payload.uaHash && payload.uaHash !== expectedUaHash) {
+    return null;
+  }
+
+  // Distributed revocation check (logout revokes device token immediately)
+  if (payload.jti && (await isTokenRevokedAsync(payload.jti))) {
+    return null;
+  }
+
+  return payload;
 }
 
 // Extract trusted server-side admin actor identity from verified JWT (Never client-supplied)

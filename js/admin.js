@@ -327,9 +327,26 @@ function unhideAdminDashboard(user) {
   renderAdminInventory();
   populateAdminCategorySelect();
   checkDailyBackupSchedule();
+
+  // Silent session keep-alive every 90 minutes (renews 2h token seamlessly on trusted devices)
+  if (!window._kkAdminKeepAliveInterval) {
+    window._kkAdminKeepAliveInterval = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      fetch("/api/auth", {
+        method: "GET",
+        credentials: "include",
+        cache: "no-store",
+        headers: { "X-Requested-With": "XMLHttpRequest", "Accept": "application/json" }
+      }).catch(() => {});
+    }, 90 * 60 * 1000);
+  }
 }
 
 function lockAdminGate() {
+  if (window._kkAdminKeepAliveInterval) {
+    clearInterval(window._kkAdminKeepAliveInterval);
+    window._kkAdminKeepAliveInterval = null;
+  }
   document.body.classList.remove("is-admin-user", "is-admin-authenticated");
   document.documentElement.classList.remove("is-admin-user", "is-admin-authenticated");
 
@@ -568,7 +585,8 @@ async function handleAdminOtpSubmit(e) {
       body: JSON.stringify({
         action: "verify_otp",
         otp: code,
-        challengeId: activeAdminChallengeId
+        challengeId: activeAdminChallengeId,
+        rememberDevice: document.getElementById("adminRememberDevice")?.checked !== false
       })
     });
 
@@ -580,7 +598,11 @@ async function handleAdminOtpSubmit(e) {
       activeAdminChallengeId = null;
 
       unhideAdminDashboard(data.user);
-      showToast("✅ مرحباً بكم في لوحة تحكم معرض قاصد كريم (جلسة مشفرة)");
+      showToast(
+        data.trustedDevice
+          ? "✅ تم توثيق وحفظ هذا الجهاز بنجاح — لن تحتاج لتسجيل الدخول مجدداً عليه لمدة 30 يوماً"
+          : "✅ مرحباً بكم في لوحة تحكم معرض قاصد كريم (جلسة مشفرة)"
+      );
     } else {
       if (errorEl) {
         if (errorTextEl) errorTextEl.textContent = data.error || "رمز التحقق غير صحيح أو انتهت صلاحيته";
@@ -1055,30 +1077,177 @@ function switchAdminTab(tabKey, element) {
 }
 
 // ----------------------------------------------------------------------------
-// 3. RENDER OVERVIEW & BEST SELLERS (أكثر المبيعات)
+// 3. RENDER OVERVIEW & BEST SELLERS (أكثر المبيعات مع بحث وفلترة متقدمة)
 // ----------------------------------------------------------------------------
+function populateSalesReportCategoryFilter() {
+  const catSelect = document.getElementById("salesReportCategoryFilter");
+  if (!catSelect || !window.KK_DB) return;
+
+  const currentVal = catSelect.value || "all";
+  const cats = typeof window.KK_DB.getCategories === "function" ? window.KK_DB.getCategories() : [];
+  const products = window.KK_DB.getProducts() || [];
+
+  const catMap = new Map();
+  cats.forEach(c => {
+    if (c && c.id) catMap.set(String(c.id), String(c.name || c.id));
+  });
+  products.forEach(p => {
+    if (p && p.category && !catMap.has(String(p.category))) {
+      catMap.set(String(p.category), String(p.categoryName || p.category));
+    }
+  });
+
+  safeClearContainer(catSelect);
+  catSelect.appendChild(createSafeEl("option", { value: "all", textContent: "جميع التصنيفات" }));
+  catMap.forEach((label, id) => {
+    catSelect.appendChild(createSafeEl("option", { value: id, textContent: label }));
+  });
+  catSelect.value = catMap.has(currentVal) ? currentVal : "all";
+}
+
+function getSalesDateCutoff(dateFilter) {
+  const now = new Date();
+  if (dateFilter === "today") {
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  }
+  if (dateFilter === "7d") {
+    return Date.now() - 7 * 24 * 60 * 60 * 1000;
+  }
+  if (dateFilter === "month") {
+    return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  }
+  if (dateFilter === "year") {
+    return new Date(now.getFullYear(), 0, 1).getTime();
+  }
+  return 0;
+}
+
+function resetSalesReportFilters() {
+  const searchEl = document.getElementById("salesReportSearchInput");
+  const catEl = document.getElementById("salesReportCategoryFilter");
+  const dateEl = document.getElementById("salesReportDateFilter");
+  const sortEl = document.getElementById("salesReportSortFilter");
+  if (searchEl) searchEl.value = "";
+  if (catEl) catEl.value = "all";
+  if (dateEl) dateEl.value = "all";
+  if (sortEl) sortEl.value = "sales_desc";
+  renderAdminOverview();
+}
+
 function renderAdminOverview() {
   if (!window.KK_DB) return;
-  const analytics = window.KK_DB.getAnalytics();
+  populateSalesReportCategoryFilter();
 
-  // Update KPIs
+  const searchQuery = (document.getElementById("salesReportSearchInput")?.value || "").trim().toLowerCase();
+  const categoryFilter = document.getElementById("salesReportCategoryFilter")?.value || "all";
+  const dateFilter = document.getElementById("salesReportDateFilter")?.value || "all";
+  const sortFilter = document.getElementById("salesReportSortFilter")?.value || "sales_desc";
+
+  const analytics = window.KK_DB.getAnalytics();
+  const allOrders = window.KK_DB.getOrders() || [];
+  const allProducts = window.KK_DB.getProducts() || [];
+
+  const cutoff = getSalesDateCutoff(dateFilter);
+  const periodOrders = cutoff > 0
+    ? allOrders.filter(o => o && (Number(o.timestamp) || 0) >= cutoff)
+    : allOrders;
+
+  const activePeriodOrders = periodOrders.filter(o => o && o.status !== "cancelled" && o.status !== "failed");
+  const periodRevenue = activePeriodOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+  const periodPendingCount = periodOrders.filter(o => o && (o.status === "pending" || o.status === "received")).length;
+
+  // Update KPIs (reflecting selected date range)
   const revEl = document.getElementById("kpiRevenue");
   const ordersEl = document.getElementById("kpiOrdersCount");
   const productsEl = document.getElementById("kpiProductsCount");
   const pendingEl = document.getElementById("kpiPendingCount");
 
-  if (revEl) revEl.textContent = `${formatSafeMoney(analytics.totalRevenue)} ج.م`;
-  if (ordersEl) ordersEl.textContent = formatSafeInt(analytics.totalOrdersCount);
+  if (revEl) revEl.textContent = `${formatSafeMoney(cutoff > 0 ? periodRevenue : analytics.totalRevenue)} ج.م`;
+  if (ordersEl) ordersEl.textContent = formatSafeInt(cutoff > 0 ? periodOrders.length : analytics.totalOrdersCount);
   if (productsEl) productsEl.textContent = formatSafeInt(analytics.activeProductsCount);
-  if (pendingEl) pendingEl.textContent = formatSafeInt(analytics.pendingOrdersCount);
+  if (pendingEl) pendingEl.textContent = formatSafeInt(cutoff > 0 ? periodPendingCount : analytics.pendingOrdersCount);
+
+  // Build product sales dataset (period-aware)
+  const periodSalesMap = new Map();
+  const periodRevenueMap = new Map();
+  activePeriodOrders.forEach(o => {
+    const items = Array.isArray(o.items) ? o.items : (o.items && typeof o.items === "object" ? Object.values(o.items) : []);
+    items.forEach(it => {
+      if (!it || !it.id) return;
+      const qty = parseInt(it.qty, 10) || 1;
+      const price = Number(it.price) || 0;
+      periodSalesMap.set(it.id, (periodSalesMap.get(it.id) || 0) + qty);
+      periodRevenueMap.set(it.id, (periodRevenueMap.get(it.id) || 0) + qty * price);
+    });
+  });
+
+  let rowsData = allProducts.map(p => {
+    const orderSales = periodSalesMap.get(p.id) || 0;
+    const unitPrice = Number(p.price) || 0;
+    if (cutoff > 0) {
+      return {
+        ...p,
+        salesCount: orderSales,
+        totalRevenue: periodRevenueMap.get(p.id) || (orderSales * unitPrice)
+      };
+    }
+    const base = typeof p.baseSalesCount === "number" ? p.baseSalesCount : (p.salesCount || (p.isCustom ? 0 : 10));
+    const totalSales = Math.max(p.salesCount || 0, base + orderSales);
+    return {
+      ...p,
+      salesCount: totalSales,
+      totalRevenue: totalSales * unitPrice
+    };
+  });
+
+  if (cutoff > 0) {
+    rowsData = rowsData.filter(item => (item.salesCount || 0) > 0);
+  }
+
+  // Apply Category Filter
+  if (categoryFilter !== "all") {
+    rowsData = rowsData.filter(item => String(item.category || "") === categoryFilter);
+  }
+
+  // Apply Text Search
+  if (searchQuery) {
+    rowsData = rowsData.filter(item => {
+      const hay = `${item.name || ""} ${item.enName || ""} ${item.categoryName || ""} ${item.style || ""}`.toLowerCase();
+      return hay.includes(searchQuery);
+    });
+  }
+
+  // Apply Sorting
+  rowsData.sort((a, b) => {
+    if (sortFilter === "revenue_desc") return (b.totalRevenue || 0) - (a.totalRevenue || 0);
+    if (sortFilter === "price_desc") return (Number(b.price) || 0) - (Number(a.price) || 0);
+    if (sortFilter === "price_asc") return (Number(a.price) || 0) - (Number(b.price) || 0);
+    return (b.salesCount || 0) - (a.salesCount || 0);
+  });
+
+  const isFiltered = Boolean(searchQuery || categoryFilter !== "all" || dateFilter !== "all" || sortFilter !== "sales_desc");
+  const visibleRows = isFiltered ? rowsData : rowsData.slice(0, 15);
+
+  const summaryEl = document.getElementById("salesReportSummaryText");
+  if (summaryEl) {
+    const sumUnits = visibleRows.reduce((s, x) => s + (Number(x.salesCount) || 0), 0);
+    const sumRev = visibleRows.reduce((s, x) => s + (Number(x.totalRevenue) || 0), 0);
+    summaryEl.textContent = isFiltered
+      ? `نتائج الفلتر: ${formatSafeInt(visibleRows.length)} وحدة • ${formatSafeInt(sumUnits)} قطعة مباعة • العائد: ${formatSafeMoney(sumRev)} ج.م`
+      : `عرض أعلى ${formatSafeInt(visibleRows.length)} وحدة مبيعاً`;
+  }
 
   // Render Best Sellers Table
   const tableBody = document.getElementById("adminBestSellersTableBody");
   if (!tableBody) return;
 
-  if (!analytics.bestSellers || analytics.bestSellers.length === 0) {
+  if (visibleRows.length === 0) {
     const emptyRow = createSafeEl("tr", {}, [
-      createSafeEl("td", { colspan: "5", style: "text-align:center; padding: 2rem;", textContent: "لا توجد مبيعات مسجلة حتى الآن" })
+      createSafeEl("td", {
+        colspan: "5",
+        style: "text-align:center; padding: 2rem; color: var(--text-muted);",
+        textContent: isFiltered ? "لا توجد مبيعات مطابقة لمعايير البحث أو الفلتر المحدد" : "لا توجد مبيعات مسجلة حتى الآن"
+      })
     ]);
     safeClearContainer(tableBody);
     tableBody.appendChild(emptyRow);
@@ -1086,8 +1255,8 @@ function renderAdminOverview() {
   }
 
   const frag = document.createDocumentFragment();
-  analytics.bestSellers.forEach((item, index) => {
-    const totalItemRev = (Number(item.price) || 0) * (Number(item.salesCount) || 0);
+  visibleRows.forEach((item, index) => {
+    const totalItemRev = Number(item.totalRevenue) || ((Number(item.price) || 0) * (Number(item.salesCount) || 0));
     const thumbImg = createSafeEl("img", {
       class: "seller-thumb",
       alt: String(item.name || "وحدة إضاءة")
@@ -1259,7 +1428,34 @@ function renderAdminOrders(statusFilter = null) {
       formattedDate = order.timeFormatted ? `${order.dateFormatted} - ${order.timeFormatted}` : order.dateFormatted;
     }
 
-    // Header Row
+    // Sequential Order Lifecycle Configuration (No arbitrary jumping)
+    const ORDER_STEPS = [
+      { key: "received",  label: "تم الاستلام",   icon: "fa-inbox" },
+      { key: "confirmed", label: "تم التأكيد",    icon: "fa-clipboard-check" },
+      { key: "preparing", label: "جاري التجهيز",  icon: "fa-gears" },
+      { key: "packed",    label: "تم التغليف",    icon: "fa-box-open" },
+      { key: "shipped",   label: "خرج للتوصيل",   icon: "fa-truck-fast" },
+      { key: "delivered", label: "تم التسليم",    icon: "fa-circle-check" }
+    ];
+
+    const normalizedStatus = (function (st) {
+      const s = String(st || "received").trim().toLowerCase();
+      if (s === "pending") return "received";
+      if (s === "processing") return "preparing";
+      if (s === "completed") return "delivered";
+      return s;
+    })(order.status);
+
+    const currentStepIdx = ORDER_STEPS.findIndex(s => s.key === normalizedStatus);
+    const isCancelled = normalizedStatus === "cancelled";
+    const isFailed = normalizedStatus === "failed";
+    const isDelivered = normalizedStatus === "delivered";
+    const isTerminal = isDelivered || isCancelled;
+    const nextStepObj = (!isTerminal && !isFailed && currentStepIdx >= 0 && currentStepIdx < ORDER_STEPS.length - 1)
+      ? ORDER_STEPS[currentStepIdx + 1]
+      : null;
+
+    // Header Row (Status pill only — sequential controls sit in the dedicated stepper bar below)
     const headerRow = createSafeEl("div", { class: "order-header-row" }, [
       createSafeEl("div", { style: "display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;" }, [
         createSafeEl("span", { class: "order-id-tag", textContent: `#${order.id}` }),
@@ -1273,23 +1469,92 @@ function renderAdminOrders(statusFilter = null) {
         ]) : null,
         createSafeEl("div", {}, paymentStatusBadge)
       ]),
-      createSafeEl("div", { style: "display: flex; align-items: center; gap: 0.75rem;" }, [
-        createSafeEl("span", { class: `order-status-pill ${order.status}`, textContent: statusText }),
-        createSafeEl("select", {
-          class: "custom-select",
-          style: "padding: 0.35rem 0.75rem; font-size: 0.78rem; font-weight: 700;",
-          dataset: { action: "change-order-status", orderId: String(order.id) }
-        }, [
-          createSafeEl("option", { value: "received", selected: (order.status === 'received' || order.status === 'pending') ? "selected" : undefined, textContent: "⏳ تم الاستلام والتوثيق (Received)" }),
-          createSafeEl("option", { value: "confirmed", selected: order.status === 'confirmed' ? "selected" : undefined, textContent: "📋 تم التأكيد والمعاينة (Confirmed)" }),
-          createSafeEl("option", { value: "preparing", selected: (order.status === 'preparing' || order.status === 'processing') ? "selected" : undefined, textContent: "⚙️ جاري التجهيز (Preparing)" }),
-          createSafeEl("option", { value: "packed", selected: order.status === 'packed' ? "selected" : undefined, textContent: "📦 تم التغليف (Packed)" }),
-          createSafeEl("option", { value: "shipped", selected: order.status === 'shipped' ? "selected" : undefined, textContent: "🚚 خرج للتوصيل (Out for delivery)" }),
-          createSafeEl("option", { value: "delivered", selected: (order.status === 'delivered' || order.status === 'completed') ? "selected" : undefined, textContent: "✅ تم التسليم (Delivered)" }),
-          createSafeEl("option", { value: "cancelled", selected: order.status === 'cancelled' ? "selected" : undefined, textContent: "❌ ملغي (Cancelled)" }),
-          createSafeEl("option", { value: "failed", selected: order.status === 'failed' ? "selected" : undefined, textContent: "⚠️ تعذر التسليم (Delivery failed)" })
-        ])
+      createSafeEl("div", { style: "display: flex; align-items: center; gap: 0.5rem;" }, [
+        createSafeEl("span", { class: `order-status-pill ${normalizedStatus}`, textContent: statusText })
       ])
+    ]);
+
+    // Sequential Progress Stepper Bar
+    const stepperTrack = createSafeEl("div", { class: "order-stepper-track" }, ORDER_STEPS.map((step, idx) => {
+      let stateClass = "is-upcoming";
+      if (isCancelled) {
+        stateClass = "is-cancelled";
+      } else if (isFailed) {
+        stateClass = idx <= 4 ? "is-done" : "is-failed";
+      } else if (currentStepIdx > idx || isDelivered) {
+        stateClass = "is-done";
+      } else if (currentStepIdx === idx) {
+        stateClass = "is-current";
+      }
+      return createSafeEl("div", { class: `order-step-item ${stateClass}` }, [
+        createSafeEl("div", { class: "order-step-dot" }, [
+          createSafeEl("i", { class: `fas ${stateClass === "is-done" ? "fa-check" : step.icon}` })
+        ]),
+        createSafeEl("span", { class: "order-step-label", textContent: step.label })
+      ]);
+    }));
+
+    // Sequential Action Buttons (Strict Next Stage + Controlled Exceptions)
+    const stepActionNodes = [];
+    if (nextStepObj) {
+      stepActionNodes.push(
+        createSafeEl("button", {
+          type: "button",
+          class: "btn-advance-stage",
+          dataset: { action: "advance-order-status", orderId: String(order.id), nextStatus: nextStepObj.key }
+        }, [
+          createSafeEl("i", { class: "fas fa-arrow-left" }),
+          createSafeEl("span", { textContent: ` الانتقال إلى: ${nextStepObj.label}` })
+        ])
+      );
+    }
+    if (normalizedStatus === "shipped") {
+      stepActionNodes.push(
+        createSafeEl("button", {
+          type: "button",
+          class: "btn-failed-stage",
+          dataset: { action: "advance-order-status", orderId: String(order.id), nextStatus: "failed" }
+        }, [
+          createSafeEl("i", { class: "fas fa-triangle-exclamation" }),
+          createSafeEl("span", { textContent: " تعذر التسليم" })
+        ])
+      );
+    }
+    if (isFailed) {
+      stepActionNodes.push(
+        createSafeEl("button", {
+          type: "button",
+          class: "btn-advance-stage",
+          dataset: { action: "advance-order-status", orderId: String(order.id), nextStatus: "shipped" }
+        }, [
+          createSafeEl("i", { class: "fas fa-rotate-right" }),
+          createSafeEl("span", { textContent: " إعادة محاولة التوصيل" })
+        ])
+      );
+    }
+    if (!isTerminal) {
+      stepActionNodes.push(
+        createSafeEl("button", {
+          type: "button",
+          class: "btn-cancel-stage",
+          dataset: { action: "advance-order-status", orderId: String(order.id), nextStatus: "cancelled" }
+        }, [
+          createSafeEl("i", { class: "fas fa-ban" }),
+          createSafeEl("span", { textContent: " إلغاء الطلب" })
+        ])
+      );
+    } else {
+      stepActionNodes.push(
+        createSafeEl("span", { class: `order-terminal-lock ${isDelivered ? "is-delivered" : "is-cancelled"}` }, [
+          createSafeEl("i", { class: `fas ${isDelivered ? "fa-lock" : "fa-circle-xmark"}` }),
+          createSafeEl("span", { textContent: isDelivered ? " تم التسليم بنجاح (مرحلة نهائية مغلقة)" : " طلب ملغي (مرحلة نهائية مغلقة)" })
+        ])
+      );
+    }
+
+    const stepperSection = createSafeEl("div", { class: "order-stepper-section" }, [
+      stepperTrack,
+      createSafeEl("div", { class: "order-step-actions" }, stepActionNodes)
     ]);
 
     // Customer Box
@@ -1422,21 +1687,13 @@ function renderAdminOrders(statusFilter = null) {
         }, [
           createSafeEl("i", { class: "fab fa-whatsapp" }),
           createSafeEl("span", { textContent: " مراسلة العميل بالطلب عبر واتساب" })
-        ]),
-        createSafeEl("button", {
-          type: "button",
-          class: "btn-secondary",
-          style: "padding: 0.5rem 0.85rem; font-size: 0.8rem; color: #EF4444;",
-          dataset: { action: "delete-order", orderId: String(order.id) }
-        }, [
-          createSafeEl("i", { class: "fas fa-trash-alt" }),
-          createSafeEl("span", { textContent: " حذف" })
         ])
       ])
     ]);
 
     const orderCard = createSafeEl("div", { class: `order-card-detailed ${isNew ? 'is-new-order' : ''}` }, [
       headerRow,
+      stepperSection,
       customerBox,
       itemsTable,
       footerActions
@@ -1574,40 +1831,65 @@ function exportOrdersCsv() {
 window.printOrderInvoice = printOrderInvoice;
 window.exportOrdersCsv = exportOrdersCsv;
 
-function changeOrderStatus(orderId, newStatus) {
-  if (window.KK_DB) {
-    window.KK_DB.updateOrderStatus(orderId, newStatus);
-    const statusLabels = {
-      received: "تم الاستلام والتوثيق",
-      pending: "تم الاستلام والتوثيق",
-      confirmed: "تم التأكيد والمعاينة الفنية",
-      preparing: "جاري التجهيز والتجميع",
-      processing: "جاري التجهيز والتجميع",
-      packed: "تم التغليف والتأمين",
-      shipped: "خرج للشحن والتوصيل للفيلا",
-      delivered: "تم التسليم بنجاح",
-      completed: "تم التسليم بنجاح",
-      cancelled: "تم إلغاء الطلب واسترجاع المخزون",
-      failed: "تعذر التسليم واسترجاع المخزون"
-    };
-    showToast(`✅ تم تحديث حالة الطلب #${orderId} إلى: ${statusLabels[newStatus] || newStatus}`);
-  }
+const ADMIN_ORDER_TRANSITIONS = {
+  received:  ["confirmed", "cancelled"],
+  confirmed: ["preparing", "cancelled"],
+  preparing: ["packed", "cancelled"],
+  packed:    ["shipped", "cancelled"],
+  shipped:   ["delivered", "failed", "cancelled"],
+  failed:    ["shipped", "cancelled"],
+  delivered: [],
+  cancelled: []
+};
+
+function normalizeAdminOrderStatus(rawStatus) {
+  const s = String(rawStatus || "received").trim().toLowerCase();
+  if (s === "pending") return "received";
+  if (s === "processing") return "preparing";
+  if (s === "completed") return "delivered";
+  return s;
 }
 
-async function deleteOrder(orderId) {
-  if (!orderId) return;
-  if (!confirm(`هل أنت متأكد من طلب حذف الطلب #${orderId}؟\n\nسيقوم الخادم أولاً بفحص الارتباطات المالية والتشغيلية (الطبقة الأولى)، وفي حال السماح سيتم تنفيذ حذف لطيف (Soft Delete) مع تسجيل التاريخ والمستخدم في قاعدة البيانات.`)) return;
-  if (window.KK_DB) {
-    showToast("⏳ جاري فحص ارتباطات الطلب وتنفيذ الحذف اللطيف...");
-    const res = await window.KK_DB.deleteOrder(orderId);
-    if (res && res.success) {
-      showToast(`✅ ${res.message || `تم تنفيذ الحذف اللطيف للطلب #${orderId} بنجاح`}`);
-      renderAdminOrders();
-      renderAdminOverview();
-    } else {
-      showToast(`🛡️ ${(res && res.error) || "تم رفض حذف الطلب لحماية التكامل المحاسبي"}`);
+function changeOrderStatus(orderId, newStatus) {
+  if (!window.KK_DB || !orderId || !newStatus) return;
+
+  const orders = window.KK_DB.getOrders() || [];
+  const targetOrder = orders.find(o => o && String(o.id) === String(orderId));
+  if (!targetOrder) return;
+
+  const currentNorm = normalizeAdminOrderStatus(targetOrder.status);
+  const nextNorm = normalizeAdminOrderStatus(newStatus);
+  const allowedNext = ADMIN_ORDER_TRANSITIONS[currentNorm] || [];
+
+  if (!allowedNext.includes(nextNorm)) {
+    showToast("⚠️ لا يمكن القفز أو الرجوع بين المراحل — يجب الالتزام بتتابع مراحل الطلب.");
+    return;
+  }
+
+  if (nextNorm === "cancelled") {
+    if (!confirm(`هل أنت متأكد من إلغاء الطلب #${orderId}؟\n\nسيتم إغلاق الطلب كملغي واسترجاع الكميات للمخزون ولا يمكن التراجع بعد الإلغاء.`)) {
+      return;
+    }
+  } else if (nextNorm === "failed") {
+    if (!confirm(`تأكيد تسجيل تعذر تسليم الطلب #${orderId}؟`)) {
+      return;
     }
   }
+
+  window.KK_DB.updateOrderStatus(orderId, nextNorm);
+  const statusLabels = {
+    received: "تم الاستلام والتوثيق",
+    confirmed: "تم التأكيد والمعاينة الفنية",
+    preparing: "جاري التجهيز والتجميع",
+    packed: "تم التغليف والتأمين",
+    shipped: "خرج للشحن والتوصيل",
+    delivered: "تم التسليم بنجاح",
+    cancelled: "تم إلغاء الطلب واسترجاع المخزون",
+    failed: "تعذر التسليم"
+  };
+  showToast(`✅ تم تحديث حالة الطلب #${orderId} إلى: ${statusLabels[nextNorm] || nextNorm}`);
+  renderAdminOrders();
+  renderAdminOverview();
 }
 
 // =============================================================================
@@ -1816,6 +2098,12 @@ function initAdminEventDelegation() {
         break;
       }
 
+      case "reset-sales-filters": {
+        e.preventDefault();
+        resetSalesReportFilters();
+        break;
+      }
+
       case "toggle-image-mode": {
         e.preventDefault();
         toggleImageInputMode();
@@ -1823,11 +2111,17 @@ function initAdminEventDelegation() {
       }
 
       case "trigger-file-input": {
+        if (e.target && e.target.tagName === "INPUT" && e.target.type === "file") {
+          break;
+        }
         e.preventDefault();
         const targetId = trigger.dataset.target;
         if (targetId) {
           const targetEl = document.getElementById(targetId);
-          if (targetEl) targetEl.click();
+          if (targetEl && targetEl !== e.target) {
+            targetEl.value = "";
+            targetEl.click();
+          }
         }
         break;
       }
@@ -1874,6 +2168,12 @@ function initAdminEventDelegation() {
         break;
       }
 
+      case "save-file-as-restore-point": {
+        e.preventDefault();
+        saveFileAsRestorePoint(e);
+        break;
+      }
+
       case "cancel-file-restore": {
         e.preventDefault();
         cancelFileRestore(e);
@@ -1883,12 +2183,6 @@ function initAdminEventDelegation() {
       case "create-restore-point": {
         e.preventDefault();
         createManualWebRestorePoint();
-        break;
-      }
-
-      case "factory-reset": {
-        e.preventDefault();
-        emergencyFactoryReset();
         break;
       }
 
@@ -1984,10 +2278,11 @@ function initAdminEventDelegation() {
         break;
       }
 
-      case "delete-order": {
+      case "advance-order-status": {
+        e.preventDefault();
         const orderId = trigger.dataset.orderId;
-        const fn = (typeof window !== "undefined" && window.deleteOrder) || (typeof deleteOrder === "function" ? deleteOrder : null);
-        if (orderId && fn) fn(orderId);
+        const nextStatus = trigger.dataset.nextStatus;
+        if (orderId && nextStatus) changeOrderStatus(orderId, nextStatus);
         break;
       }
 
@@ -3430,6 +3725,18 @@ function setupAdminListeners() {
   const usersSearch = document.getElementById("adminGoogleUsersSearchInput");
   if (usersSearch) usersSearch.addEventListener("input", filterAdminGoogleUsers);
 
+  const salesSearch = document.getElementById("salesReportSearchInput");
+  if (salesSearch) salesSearch.addEventListener("input", renderAdminOverview);
+
+  const salesCat = document.getElementById("salesReportCategoryFilter");
+  if (salesCat) salesCat.addEventListener("change", renderAdminOverview);
+
+  const salesDate = document.getElementById("salesReportDateFilter");
+  if (salesDate) salesDate.addEventListener("change", renderAdminOverview);
+
+  const salesSort = document.getElementById("salesReportSortFilter");
+  if (salesSort) salesSort.addEventListener("change", renderAdminOverview);
+
   const checkoutForm = document.getElementById("checkoutOrderForm");
   if (checkoutForm) checkoutForm.addEventListener("submit", handleCheckoutSubmit);
 
@@ -4549,6 +4856,7 @@ function handleBackupFileSelected(input) {
       }
 
       window.pendingFileBackupData = data;
+      window.pendingFileBackupName = file.name;
 
       const promptEl = document.getElementById("backupFilePrompt");
       const previewEl = document.getElementById("backupFilePreview");
@@ -4584,12 +4892,28 @@ function handleBackupFileSelected(input) {
 function cancelFileRestore(e) {
   if (e) e.stopPropagation();
   window.pendingFileBackupData = null;
+  window.pendingFileBackupName = null;
   const input = document.getElementById("backupFileInput");
   if (input) input.value = "";
   const promptEl = document.getElementById("backupFilePrompt");
   const previewEl = document.getElementById("backupFilePreview");
   if (promptEl) promptEl.style.display = "flex";
   if (previewEl) previewEl.style.display = "none";
+}
+
+function saveFileAsRestorePoint(e) {
+  if (e) e.stopPropagation();
+  if (!window.pendingFileBackupData || !window.KK_DB) {
+    showToast("⚠️ لا يوجد ملف نسخة احتياطية محدد للإضافة");
+    return;
+  }
+
+  const fileName = window.pendingFileBackupName || "backup.json";
+  const label = `ملف نسخة احتياطية: ${fileName}`;
+  window.KK_DB.saveWebRestorePoint(label, window.pendingFileBackupData);
+  showToast(`📌 تمت إضافة "${fileName}" إلى نقاط الاسترجاع السريعة بنجاح`);
+  cancelFileRestore();
+  renderAdminBackupView();
 }
 
 async function applyFileRestore(e) {
@@ -4603,12 +4927,17 @@ async function applyFileRestore(e) {
     return;
   }
 
+  const restoredFileName = window.pendingFileBackupName || "backup.json";
   showToast("⏳ جاري استرجاع البيانات من الملف ومزامنتها سحابياً...");
 
   try {
     const res = await window.KK_DB.restoreFromData(window.pendingFileBackupData, true);
     if (res.success) {
-      showToast(`✅ تم استرجاع البيانات بنجاح ومزامنتها مع كافة الأجهزة (${res.restoredCounts?.products || 0} منتج، ${res.restoredCounts?.orders || 0} طلب)!`);
+      // Automatically register the restored file in Web Restore Points
+      try {
+        window.KK_DB.saveWebRestorePoint(`نسخة مسترجعة من ملف: ${restoredFileName}`, window.pendingFileBackupData);
+      } catch (rpErr) {}
+      showToast(`✅ تم استرجاع البيانات وإضافتها لنقاط الاسترجاع السريعة بنجاح (${res.restoredCounts?.products || 0} منتج، ${res.restoredCounts?.orders || 0} طلب)!`);
       cancelFileRestore();
       renderAdminOverview();
       renderAdminOrders();
@@ -4624,38 +4953,6 @@ async function applyFileRestore(e) {
     }
   } catch (err) {
     showToast(`⚠️ خطأ أثناء الاسترجاع: ${err.message}`);
-  }
-}
-
-async function emergencyFactoryReset() {
-  if (!window.KK_DB) return;
-  const firstConfirm = confirm("تنبيه خطير جداً:\nهل أنت متأكد من رغبتك في إعادة ضبط المصنع ومزامنتها على جميع الأجهزة؟\nسيتم استرجاع الكتالوج الأصلي الافتراضي (يُنصح بتحميل نسخة احتياطية يدوية أولاً قبل المتابعة).");
-  if (!firstConfirm) return;
-
-  const pin = prompt("لإتمام إعادة ضبط المصنع، يرجى كتابة كلمة 'تأكيد':");
-  if (pin !== "تأكيد" && pin !== "confirm") {
-    showToast("⚠️ تم إلغاء العملية");
-    return;
-  }
-
-  showToast("⏳ جاري استعادة ضبط المصنع ومزامنة التغييرات سحابياً...");
-
-  try {
-    const res = await window.KK_DB.restoreFactoryDefaults();
-    if (res.success) {
-      showToast("🔄 تم استعادة ضبط المصنع ومزامنتها بنجاح على كافة الأجهزة");
-      renderAdminOverview();
-      renderAdminOrders();
-      renderAdminInventory();
-      renderAdminCategories();
-      loadAdminSettingsValues();
-      renderAdminBackupView();
-      try {
-        localStorage.setItem("kk_sync_ping", Date.now().toString());
-      } catch (e) {}
-    }
-  } catch (err) {
-    showToast(`⚠️ خطأ: ${err.message}`);
   }
 }
 
@@ -5555,14 +5852,14 @@ async function renderAdminGoogleUsers() {
   const container = document.getElementById("adminGoogleUsersListContainer");
   if (!container) return;
 
-  const loadingEl = createSafeEl("div", {
-    style: "grid-column: 1 / -1; text-align: center; padding: 3rem; color: var(--text-muted);"
-  }, [
-    createSafeEl("i", { class: "fas fa-spinner fa-spin", style: "font-size: 1.5rem; margin-bottom: 0.75rem; color: #4285F4;" }),
-    createSafeEl("div", { textContent: "جاري تحميل سجل العملاء وحسابات Google المتصلة..." })
+  const loadingRow = createSafeEl("tr", {}, [
+    createSafeEl("td", { colspan: "6", style: "text-align: center; padding: 2.5rem; color: var(--text-muted);" }, [
+      createSafeEl("i", { class: "fas fa-spinner fa-spin", style: "margin-left: 0.5rem; color: var(--accent);" }),
+      document.createTextNode("جاري تحميل بيانات العملاء...")
+    ])
   ]);
   safeClearContainer(container);
-  container.appendChild(loadingEl);
+  container.appendChild(loadingRow);
 
   try {
     const customers = window.KK_DB ? await window.KK_DB.getCustomersList() : [];
@@ -5578,22 +5875,9 @@ window.renderAdminGoogleUsers = renderAdminGoogleUsers;
 
 function updateGoogleUsersKPIs() {
   const totalEl = document.getElementById("kpiGoogleUsersTotal");
-  const verifiedEl = document.getElementById("kpiGoogleUsersVerified");
-  const todayEl = document.getElementById("kpiGoogleUsersToday");
-
   const total = adminCustomersCache.length;
-  const verified = adminCustomersCache.filter(c => c.authProvider === "google" || c.googleId).length;
-  
-  const now = new Date();
-  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const today = adminCustomersCache.filter(c => {
-    const t = c.createdAt || c.updatedAt || 0;
-    return t >= startOfDay;
-  }).length;
 
   if (totalEl) totalEl.textContent = formatSafeInt(total);
-  if (verifiedEl) verifiedEl.textContent = formatSafeInt(verified);
-  if (todayEl) todayEl.textContent = formatSafeInt(today);
 
   const badge = document.getElementById("adminUsersCountBadge");
   if (badge) {
@@ -5602,21 +5886,7 @@ function updateGoogleUsersKPIs() {
   }
 }
 
-function setAdminGoogleUsersFilter(filterKey) {
-  currentAdminUsersFilter = filterKey;
-  document.querySelectorAll("[data-user-filter]").forEach(btn => {
-    if (btn.getAttribute("data-user-filter") === filterKey) {
-      btn.classList.add("is-active-user-filter");
-      btn.style.background = "#0F172A";
-      btn.style.color = "#FFFFFF";
-      btn.style.fontWeight = "800";
-    } else {
-      btn.classList.remove("is-active-user-filter");
-      btn.style.background = "";
-      btn.style.color = "";
-      btn.style.fontWeight = "500";
-    }
-  });
+function setAdminGoogleUsersFilter() {
   displayFilteredGoogleUsers();
 }
 window.setAdminGoogleUsersFilter = setAdminGoogleUsersFilter;
@@ -5633,166 +5903,81 @@ function displayFilteredGoogleUsers() {
   const searchInput = document.getElementById("adminGoogleUsersSearchInput");
   const q = searchInput ? searchInput.value.trim().toLowerCase() : "";
 
-  let filtered = adminCustomersCache.filter(c => {
-    if (currentAdminUsersFilter === "google" && c.authProvider !== "google" && !c.googleId) return false;
-    if (currentAdminUsersFilter === "local" && (c.authProvider === "google" || c.googleId)) return false;
-
-    if (q) {
-      const name = (c.name || "").toLowerCase();
-      const email = (c.email || "").toLowerCase();
-      const phone = (c.phone || "").toLowerCase();
-      return name.includes(q) || email.includes(q) || phone.includes(q);
-    }
-    return true;
+  const filtered = adminCustomersCache.filter(c => {
+    if (!q) return true;
+    const name = (c.name || "").toLowerCase();
+    const email = (c.email || "").toLowerCase();
+    const phone = (c.phone || "").toLowerCase();
+    return name.includes(q) || email.includes(q) || phone.includes(q);
   });
 
   if (filtered.length === 0) {
-    const emptyCard = createSafeEl("div", {
-      style: "grid-column: 1 / -1; text-align: center; padding: 3rem 1.5rem; background: #F8FAFC; border: 1px dashed var(--border-light); border-radius: 12px;"
-    }, [
-      createSafeEl("div", {
-        style: "width: 56px; height: 56px; border-radius: 50%; background: rgba(66,133,244,0.1); color: #4285F4; display: flex; align-items: center; justify-content: center; margin: 0 auto 1rem; font-size: 1.5rem;"
-      }, [
-        createSafeEl("i", { class: "fab fa-google" })
-      ]),
-      createSafeEl("h3", { style: "font-size: 1.15rem; font-weight: 800; color: var(--text-main); margin-bottom: 0.35rem;", textContent: "لم يتم العثور على عملاء مسجلين" }),
-      createSafeEl("p", {
-        style: "font-size: 0.85rem; color: var(--text-muted); max-width: 480px; margin: 0 auto;",
-        textContent: q ? "لا توجد نتائج مطابقة لبحثك، جرب البحث بكلمات أخرى." : "ستظهر هنا كافة حسابات Google والإيميلات التي قامت بتسجيل الدخول أو إتمام الطلبات على الموقع فور ربطها."
-      })
+    const emptyRow = createSafeEl("tr", {}, [
+      createSafeEl("td", { colspan: "6", style: "text-align: center; padding: 2.5rem; color: var(--text-muted);" }, [
+        createSafeEl("i", { class: "fas fa-users-slash", style: "font-size: 1.4rem; display: block; margin-bottom: 0.5rem; color: #94A3B8;" }),
+        createSafeEl("div", {
+          style: "font-weight: 700; color: var(--text-main);",
+          textContent: q ? "لا توجد نتائج مطابقة للبحث" : "لا يوجد عملاء مسجلون حتى الآن"
+        })
+      ])
     ]);
     safeClearContainer(container);
-    container.appendChild(emptyCard);
+    container.appendChild(emptyRow);
     return;
   }
 
   const frag = document.createDocumentFragment();
 
-  filtered.forEach(user => {
-    const isGoogle = user.authProvider === "google" || !!user.googleId;
-    const name = String(user.name || "عميل غير معروف");
-    const email = String(user.email || "");
-    const phone = String(user.phone || "");
-    const avatar = String(user.avatar || "");
-    const monogram = name.trim().charAt(0).toUpperCase() || "U";
+  filtered.forEach((user, idx) => {
+    const name = String(user.name || "عميل");
+    const email = String(user.email || "—");
+    const phone = String(user.phone || "—");
 
-    let dateStr = "غير محدد";
+    let dateStr = "—";
     const ts = user.createdAt || user.updatedAt;
     if (ts) {
       try {
         const d = new Date(ts);
-        dateStr = d.toLocaleDateString("ar-EG", { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+        dateStr = d.toLocaleDateString("ar-EG", { year: "numeric", month: "short", day: "numeric" });
       } catch (e) {
         dateStr = String(ts);
       }
     }
 
-    let avatarEl;
-    const safeAvatarUrl = sanitizeAdminUrl(avatar, { allowedProtocols: ["https:"], allowRelative: false, fallback: "#" });
-    if (safeAvatarUrl !== "#") {
-      avatarEl = createSafeEl("img", {
-        alt: name,
-        style: `width: 54px; height: 54px; border-radius: 50%; object-fit: cover; border: 2px solid ${isGoogle ? '#4285F4' : 'var(--accent)'}; box-shadow: 0 4px 10px rgba(0,0,0,0.1); flex-shrink: 0;`
-      });
-      setSafeImageWithFallback(avatarEl, safeAvatarUrl);
-    } else {
-      avatarEl = createSafeEl("div", {
-        style: `width: 54px; height: 54px; border-radius: 50%; background: linear-gradient(135deg, ${isGoogle ? '#4285F4' : 'var(--accent)'}, ${isGoogle ? '#1a73e8' : '#9A7B2C'}); color: #FFFFFF; font-weight: 800; font-size: 1.3rem; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 10px rgba(0,0,0,0.1); flex-shrink: 0;`,
-        textContent: monogram
-      });
-    }
+    const safeWaUrl = (user.phone && user.phone.trim()) ? buildSafeWhatsAppUrl(user.phone) : "#";
 
-    const providerBadge = isGoogle
-      ? createSafeEl("span", {
-          style: "font-size: 0.72rem; padding: 2px 8px; border-radius: 12px; background: rgba(66,133,244,0.1); color: #1a73e8; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;"
-        }, [createSafeEl("i", { class: "fab fa-google" }), document.createTextNode(" Google Verified")])
-      : createSafeEl("span", {
-          style: "font-size: 0.72rem; padding: 2px 8px; border-radius: 12px; background: rgba(16,185,129,0.1); color: #059669; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;"
-        }, [createSafeEl("i", { class: "fas fa-user-check" }), document.createTextNode(" تسجيل محلي")]);
-
-    const cardDetails = createSafeEl("div", {
-      style: "display: flex; flex-direction: column; gap: 0.5rem; font-size: 0.85rem; padding: 0.75rem 0; border-top: 1px solid #F1F5F9; border-bottom: 1px solid #F1F5F9; margin-bottom: 0.85rem;"
-    }, [
-      email ? createSafeEl("div", { style: "display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;" }, [
-        createSafeEl("span", { style: "color: var(--text-muted); font-size: 0.78rem;" }, [
-          createSafeEl("i", { class: "fas fa-envelope", style: "width: 14px;" }),
-          document.createTextNode(" البريد:")
-        ]),
-        createSafeEl("span", {
-          style: "font-weight: 600; color: #1E293B; direction: ltr; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;",
-          title: email,
-          textContent: email
-        })
-      ]) : null,
-      phone ? createSafeEl("div", { style: "display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;" }, [
-        createSafeEl("span", { style: "color: var(--text-muted); font-size: 0.78rem;" }, [
-          createSafeEl("i", { class: "fas fa-phone", style: "width: 14px;" }),
-          document.createTextNode(" الهاتف:")
-        ]),
-        createSafeEl("span", { style: "font-weight: 600; color: #1E293B; direction: ltr;", textContent: phone })
-      ]) : null,
-      createSafeEl("div", { style: "display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;" }, [
-        createSafeEl("span", { style: "color: var(--text-muted); font-size: 0.78rem;" }, [
-          createSafeEl("i", { class: "fas fa-calendar-check", style: "width: 14px;" }),
-          document.createTextNode(" تاريخ الانضمام:")
-        ]),
-        createSafeEl("span", { style: "color: var(--text-muted); font-size: 0.78rem;", textContent: dateStr })
-      ])
-    ]);
-
-    const safeWaUrl = phone ? buildSafeWhatsAppUrl(phone) : "#";
-
-    const card = createSafeEl("div", {
-      class: "admin-user-card",
-      style: "background: #FFFFFF; border: 1px solid var(--border-light); border-radius: 12px; padding: 1.35rem; box-shadow: 0 2px 8px rgba(0,0,0,0.04); transition: transform 0.2s ease, box-shadow 0.2s ease; display: flex; flex-direction: column; justify-content: space-between;"
-    }, [
-      createSafeEl("div", {}, [
-        createSafeEl("div", { style: "display: flex; align-items: center; gap: 0.9rem; margin-bottom: 1rem;" }, [
-          avatarEl,
-          createSafeEl("div", { style: "flex: 1; min-width: 0;" }, [
-            createSafeEl("div", {
-              style: "font-weight: 800; color: var(--text-main); font-size: 1.05rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;",
-              title: name,
-              textContent: name
-            }),
-            createSafeEl("div", { style: "margin-top: 3px;" }, providerBadge)
-          ])
-        ]),
-        cardDetails
-      ]),
-      createSafeEl("div", { style: "display: flex; gap: 0.4rem; justify-content: flex-end; align-items: center; margin-top: 0.5rem;" }, [
-        email ? createSafeEl("button", {
-          type: "button",
-          class: "btn-secondary",
-          style: "font-size: 0.75rem; padding: 0.35rem 0.65rem;",
-          dataset: { action: "copy-email", email: email }
-        }, [
-          createSafeEl("i", { class: "fas fa-copy" }),
-          createSafeEl("span", { textContent: " نسخ الإيميل" })
-        ]) : null,
-        (phone && safeWaUrl !== "#") ? createSafeEl("a", {
-          href: safeWaUrl,
-          target: "_blank",
-          rel: "noopener noreferrer",
-          class: "btn-secondary",
-          style: "font-size: 0.75rem; padding: 0.35rem 0.65rem; color: #10B981; border-color: rgba(16,185,129,0.3); text-decoration: none;"
-        }, [
-          createSafeEl("i", { class: "fab fa-whatsapp" }),
-          createSafeEl("span", { textContent: " واتساب" })
-        ]) : null,
-        createSafeEl("button", {
-          type: "button",
-          class: "btn-secondary",
-          style: "font-size: 0.75rem; padding: 0.35rem 0.65rem;",
-          dataset: { action: "filter-customer-orders", customer: email || phone }
-        }, [
-          createSafeEl("i", { class: "fas fa-receipt" }),
-          createSafeEl("span", { textContent: " الطلبات" })
+    const row = createSafeEl("tr", {}, [
+      createSafeEl("td", { style: "font-weight: 700; color: var(--text-muted);", textContent: String(idx + 1) }),
+      createSafeEl("td", { style: "font-weight: 700; color: var(--text-main);", textContent: name }),
+      createSafeEl("td", { style: "direction: ltr; text-align: right; color: #334155;", textContent: email }),
+      createSafeEl("td", { style: "direction: ltr; text-align: right; color: #334155; font-weight: 600;", textContent: phone }),
+      createSafeEl("td", { style: "color: var(--text-muted); font-size: 0.82rem;", textContent: dateStr }),
+      createSafeEl("td", {}, [
+        createSafeEl("div", { style: "display: flex; gap: 0.35rem; align-items: center; flex-wrap: wrap;" }, [
+          (user.phone && safeWaUrl !== "#") ? createSafeEl("a", {
+            href: safeWaUrl,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            class: "btn-secondary",
+            style: "font-size: 0.75rem; padding: 0.3rem 0.55rem; color: #10B981; border-color: rgba(16,185,129,0.3); text-decoration: none;"
+          }, [
+            createSafeEl("i", { class: "fab fa-whatsapp" }),
+            createSafeEl("span", { textContent: " واتساب" })
+          ]) : null,
+          user.email ? createSafeEl("button", {
+            type: "button",
+            class: "btn-secondary",
+            style: "font-size: 0.75rem; padding: 0.3rem 0.55rem;",
+            dataset: { action: "copy-email", email: user.email }
+          }, [
+            createSafeEl("i", { class: "fas fa-copy" }),
+            createSafeEl("span", { textContent: " نسخ" })
+          ]) : null
         ])
       ])
     ]);
 
-    frag.appendChild(card);
+    frag.appendChild(row);
   });
 
   safeClearContainer(container);
@@ -5800,7 +5985,7 @@ function displayFilteredGoogleUsers() {
 }
 
 async function refreshAdminGoogleUsers() {
-  showToast("⏳ جاري تحديث سجل عملاء Google والويب...");
+  showToast("⏳ جاري تحديث سجل العملاء...");
   await renderAdminGoogleUsers();
   showToast("✅ تم تحديث سجل العملاء");
 }
@@ -5824,13 +6009,11 @@ function exportAdminGoogleUsersCSV() {
     return;
   }
 
-  const headers = ["ID", "Name", "Email", "Phone", "AuthProvider", "RegistrationDate"];
+  const headers = ["Name", "Email", "Phone", "RegistrationDate"];
   const rows = adminCustomersCache.map(u => [
-    escapeCsvCell(u.id || ""),
     escapeCsvCell(u.name || ""),
     escapeCsvCell(u.email || ""),
     escapeCsvCell(u.phone || ""),
-    escapeCsvCell(u.authProvider || "local"),
     escapeCsvCell(new Date(u.createdAt || u.updatedAt || Date.now()).toISOString())
   ].join(","));
 

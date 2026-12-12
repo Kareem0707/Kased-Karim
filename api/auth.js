@@ -4,7 +4,10 @@
 
 import {
   createAdminToken,
+  createAdminDeviceToken,
   verifyAdminRequest,
+  verifyAdminDeviceRequest,
+  ADMIN_DEVICE_TTL_SEC,
   verifyAdminPassword,
   checkAdminAuthConfigured,
   create2FAChallenge,
@@ -62,17 +65,62 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
       });
     }
 
-    // 1. GET / HEAD: Verify active session token
+    const isSecureReq =
+      process.env.VERCEL_ENV === "production" ||
+      process.env.NODE_ENV === "production" ||
+      String(req.headers["x-forwarded-proto"] || "").toLowerCase() === "https";
+    const secureFlag = isSecureReq ? "; Secure" : "";
+    const buildCookie = (name, val, maxAgeSec) =>
+      `${name}=${val}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${secureFlag}`;
+
+    // 1. GET / HEAD: Verify active session token (or seamlessly renew from Trusted Device cookie)
     if (req.method === "GET" || req.method === "HEAD") {
       const admin = verifyAdminRequest(req);
-      if (!admin) {
-        return res.status(401).json({ authenticated: false, error: "جلسة الدخول غير صالحة أو منتهية" });
+      if (admin) {
+        const hasDeviceCookie = Boolean(extractCookie(req.headers["cookie"], "kk_admin_device"));
+        return res.status(200).json({
+          authenticated: true,
+          trustedDevice: hasDeviceCookie,
+          user: { role: "admin", name: "Kased Karim Admin" },
+          expiresAt: admin.exp
+        });
       }
-      return res.status(200).json({
-        authenticated: true,
-        user: { role: "admin", name: "Kased Karim Admin" },
-        expiresAt: admin.exp
-      });
+
+      // Auto-renew short-lived 2h session if this browser holds a valid 30-day Trusted Device cookie
+      const trustedDevice = await verifyAdminDeviceRequest(req);
+      if (trustedDevice) {
+        const primaryAdminEmail = trustedDevice.email || ADMIN_2FA_EMAILS[0] || "";
+        const renewedSessionToken = createAdminToken({
+          sub: trustedDevice.sub || "executive-admin",
+          name: trustedDevice.name || "Kased Karim Admin",
+          ...(primaryAdminEmail ? { email: primaryAdminEmail } : {}),
+          ip: clientIp,
+          verified2FA: true,
+          trustedDevice: true
+        }, 2 * 60 * 60 * 1000);
+
+        // Sliding renewal for trusted device cookie (30 more days)
+        const refreshedDeviceToken = createAdminDeviceToken({
+          sub: trustedDevice.sub || "executive-admin",
+          name: trustedDevice.name || "Kased Karim Admin",
+          ...(primaryAdminEmail ? { email: primaryAdminEmail } : {})
+        }, req);
+
+        res.setHeader("Set-Cookie", [
+          buildCookie("kk_admin_token", renewedSessionToken, 7200),
+          buildCookie("kk_admin_device", refreshedDeviceToken, ADMIN_DEVICE_TTL_SEC)
+        ]);
+
+        return res.status(200).json({
+          authenticated: true,
+          trustedDevice: true,
+          renewed: true,
+          user: { role: "admin", name: "Kased Karim Admin" },
+          expiresAt: Math.floor(Date.now() / 1000) + 7200
+        });
+      }
+
+      return res.status(401).json({ authenticated: false, error: "جلسة الدخول غير صالحة أو منتهية" });
     }
 
     // 2. POST: 2-Step Authentication (Password -> 6-Digit Email OTP -> Token) & Logout
@@ -83,16 +131,23 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
       }
       body = body || {};
 
-      // Handle Admin Logout (Revoke JWT Server-Side & Clear Secure HttpOnly Cookie)
+      // Handle Admin Logout (Revoke Session & Trusted Device JWTs Server-Side & Clear Cookies)
       if (body.action === "logout" || req.query?.action === "logout") {
         const tokenToRevoke = extractCookie(req.headers["cookie"], "kk_admin_token") ||
                               extractBearerToken(req.headers["authorization"] || req.headers["Authorization"]) ||
                               req.headers["x-admin-token"];
+        const deviceTokenToRevoke = extractCookie(req.headers["cookie"], "kk_admin_device");
         if (tokenToRevoke) {
           await revokeToken(tokenToRevoke);
         }
-        res.setHeader("Set-Cookie", "kk_admin_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure");
-        return res.status(200).json({ success: true, message: "تم تسجيل الخروج بنجاح وإلغاء صلاحية الجلسة فورياً" });
+        if (deviceTokenToRevoke) {
+          await revokeToken(deviceTokenToRevoke);
+        }
+        res.setHeader("Set-Cookie", [
+          buildCookie("kk_admin_token", "", 0),
+          buildCookie("kk_admin_device", "", 0)
+        ]);
+        return res.status(200).json({ success: true, message: "تم تسجيل الخروج بنجاح وإلغاء صلاحية الجلسة والجهاز فورياً" });
       }
 
       // -----------------------------------------------------------------------
@@ -187,24 +242,41 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
           });
         }
 
-        // OTP Verified & Atomically Burned via ETag: Issue short-lived JWT (2 hours) (F-10)
+        // OTP Verified & Atomically Burned via ETag: Issue short-lived JWT (2 hours) + optional 30-day Trusted Device cookie
         await resetDistributedRateLimit(clientIp, "admin_login_ip");
         const primaryAdminEmail = ADMIN_2FA_EMAILS[0] || "";
+        const rememberDevice = body.rememberDevice !== false;
         const token = createAdminToken({
           sub: "executive-admin",
           name: "Kased Karim Admin",
           ...(primaryAdminEmail ? { email: primaryAdminEmail } : {}),
           ip: clientIp,
-          verified2FA: true
+          verified2FA: true,
+          trustedDevice: rememberDevice
         }, 2 * 60 * 60 * 1000);
 
-        // Strict Secure HttpOnly Cookie (Zero Client Token Leakage)
-        res.setHeader("Set-Cookie", `kk_admin_token=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=7200; Secure`);
+        const cookiesToSet = [buildCookie("kk_admin_token", token, 7200)];
+        if (rememberDevice) {
+          const deviceToken = createAdminDeviceToken({
+            sub: "executive-admin",
+            name: "Kased Karim Admin",
+            ...(primaryAdminEmail ? { email: primaryAdminEmail } : {})
+          }, req);
+          cookiesToSet.push(buildCookie("kk_admin_device", deviceToken, ADMIN_DEVICE_TTL_SEC));
+        } else {
+          cookiesToSet.push(buildCookie("kk_admin_device", "", 0));
+        }
+
+        // Strict Secure HttpOnly Cookies (Zero Client Token Leakage)
+        res.setHeader("Set-Cookie", cookiesToSet);
 
         return res.status(200).json({
           success: true,
+          trustedDevice: rememberDevice,
           user: { role: "admin", name: "Kased Karim Admin" },
-          message: "تم التحقق الأمني بنجاح ومصادقة هذا الجهاز كجهاز إدارة معتمد"
+          message: rememberDevice
+            ? "تم التحقق الأمني وحفظ هذا الجهاز بنجاح (لن تحتاج لتسجيل الدخول مجدداً عليه لمدة 30 يوماً)"
+            : "تم التحقق الأمني بنجاح ومصادقة جلسة الإدارة"
         });
       }
 

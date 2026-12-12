@@ -1838,14 +1838,29 @@ class KasedKarimDB {
       orders: []
     };
 
+    const nowDate = new Date();
+    const fallbackDate = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
+    const fallbackTime = nowDate.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
+    const computedCounts = safeBackupData.counts || {
+      products: Array.isArray(safeBackupData.products) ? safeBackupData.products.length : 0,
+      orders: Array.isArray(safeBackupData.orders) ? safeBackupData.orders.length : 0,
+      categories: Array.isArray(safeBackupData.categories) ? safeBackupData.categories.length : 0
+    };
+    const computedRevenue = (safeBackupData.analytics && Number(safeBackupData.analytics.totalRevenue))
+      || (Array.isArray(safeBackupData.orders)
+        ? safeBackupData.orders
+            .filter(o => o && o.status !== "cancelled" && o.status !== "failed")
+            .reduce((s, o) => s + (Number(o.total) || 0), 0)
+        : 0);
+
     const newPoint = {
       id: "RST-" + Date.now().toString().slice(-7),
       timestamp: Date.now(),
-      dateFormatted: safeBackupData.dateFormatted,
-      timeFormatted: safeBackupData.timeFormatted,
+      dateFormatted: safeBackupData.dateFormatted || fallbackDate,
+      timeFormatted: safeBackupData.timeFormatted || fallbackTime,
       label: label,
-      counts: safeBackupData.counts,
-      totalRevenue: (safeBackupData.analytics && safeBackupData.analytics.totalRevenue) || 0,
+      counts: computedCounts,
+      totalRevenue: computedRevenue,
       data: safeBackupData
     };
 
