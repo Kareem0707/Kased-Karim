@@ -2323,5 +2323,51 @@ body.is-admin-authenticated #adminPageRoot {
   border: 1px solid #E2E8F0;
 }
 
+/* ============================================================================
+   DEDICATED SCROLL CONTAINER FOR AUDIT LOG & SOFT-DELETED RECORDS
+   ============================================================================ */
+.audit-scroll-box {
+  max-height: 390px;
+  overflow-y: auto;
+  overflow-x: auto;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+  background: #FFFFFF;
+  scrollbar-width: thin;
+  scrollbar-color: var(--accent, #B38A49) #F1F5F9;
+}
+
+.audit-scroll-box-soft {
+  max-height: 340px;
+}
+
+.audit-scroll-box::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.audit-scroll-box::-webkit-scrollbar-track {
+  background: #F1F5F9;
+  border-radius: 8px;
+}
+
+.audit-scroll-box::-webkit-scrollbar-thumb {
+  background: var(--accent, #B38A49);
+  border-radius: 8px;
+  border: 2px solid #F1F5F9;
+}
+
+.audit-scroll-box::-webkit-scrollbar-thumb:hover {
+  background: #926D32;
+}
+
+.audit-scroll-box table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #F8FAFC;
+  box-shadow: inset 0 -1px 0 #E2E8F0;
+}
+
 
 
