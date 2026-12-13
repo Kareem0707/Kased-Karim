@@ -281,6 +281,10 @@
           <i class="fas fa-shield-halved"></i>
           <span>النسخ الاحتياطي والاسترجاع</span>
         </button>
+        <button class="admin-tab-btn" id="adminTabBtn_guideFaq" data-action="switch-tab" data-tab="guideFaq" style="display: none;">
+          <i class="fas fa-book-open" style="color: var(--accent);"></i>
+          <span>الدليل والأسئلة الشائعة</span>
+        </button>
         <button class="admin-tab-btn" id="adminTabBtn_adminUsers" data-action="switch-tab" data-tab="adminUsers" style="display: none;">
           <i class="fas fa-user-shield" style="color: var(--accent);"></i>
           <span>إدارة الأدمن والصلاحيات</span>
@@ -341,7 +345,13 @@
               <i class="fas fa-fire" style="color: var(--accent);"></i>
               <span>الوحدات الأكثر مبيعاً وإقبالاً (Best Sellers)</span>
             </div>
-            <span id="salesReportSummaryText" style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted);">مرتبة تلقائياً حسب حجم المبيعات الفعلي</span>
+            <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+              <span id="salesReportSummaryText" style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted);">مرتبة تلقائياً حسب المبيعات المسلمة والمحصلة فعلياً</span>
+              <button type="button" id="btnResetSalesBaseline" class="btn-secondary" data-action="reset-sales-baseline" style="display: none; font-size: 0.78rem; padding: 0.4rem 0.75rem; color: #DC2626; border-color: rgba(220, 38, 38, 0.35);" title="تصفير إحصائيات المبيعات والعائد والوحدات المباعة لبدء التشغيل الفعلي">
+                <i class="fas fa-broom"></i>
+                <span>تصفير عداد المبيعات</span>
+              </button>
+            </div>
           </div>
 
           <div class="sales-filter-bar" style="display: flex; flex-wrap: wrap; gap: 0.65rem; align-items: center; background: #F8FAFC; border: 1px solid var(--border-light); border-radius: 10px; padding: 0.85rem 1rem; margin-bottom: 1rem;">
@@ -1690,6 +1700,86 @@
       </section>
 
       
+      <section class="admin-tab-pane" id="adminPane_guideFaq">
+        <div style="max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.5rem;">
+          <div style="background: #FFFFFF; padding: 1.75rem 2rem; border-radius: var(--radius-md); border: 1px solid var(--border-light); box-shadow: var(--shadow-subtle); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
+            <div>
+              <span class="section-tag" style="background: rgba(197, 160, 89, 0.14); color: #926D32; border: 1px solid rgba(197, 160, 89, 0.35);">SUPER ADMIN EXCLUSIVE</span>
+              <h2 style="font-size: 1.35rem; font-weight: 800; color: var(--text-main); margin-top: 0.35rem; display: flex; align-items: center; gap: 0.6rem;">
+                <i class="fas fa-book-open" style="color: var(--accent);"></i>
+                <span>إدارة دليل اختيار النجف والإضاءة المعمارية + الأسئلة الشائعة</span>
+              </h2>
+              <p style="font-size: 0.85rem; color: var(--text-muted); margin-top: 0.2rem;">
+                تحكم كامل في جدول معايير قاصد كريم الهندسية وقسم الأسئلة الشائعة الظاهر في الصفحة الرئيسية للمتجر.
+              </p>
+            </div>
+            <div style="display: flex; gap: 0.6rem; flex-wrap: wrap;">
+              <button type="button" class="btn-secondary" data-action="reset-guide-faq-default" style="font-size: 0.84rem; padding: 0.55rem 1rem;">
+                <i class="fas fa-rotate-left"></i>
+                <span>استعادة الافتراضي</span>
+              </button>
+              <button type="button" id="btnSaveGuideFaq" class="btn-primary" data-action="save-guide-faq" style="font-size: 0.88rem; padding: 0.6rem 1.35rem;">
+                <i class="fas fa-cloud-arrow-up"></i>
+                <span>حفظ ومزامنة مع المتجر</span>
+              </button>
+            </div>
+          </div>
+
+          <div style="background: #FFFFFF; padding: 1.75rem 2rem; border-radius: var(--radius-md); border: 1px solid var(--border-light); box-shadow: var(--shadow-subtle);">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; border-bottom: 1px solid var(--border-light); padding-bottom: 0.85rem; margin-bottom: 1.25rem;">
+              <h3 style="font-size: 1.1rem; font-weight: 800; color: var(--text-main); margin: 0; display: flex; align-items: center; gap: 0.5rem;">
+                <i class="fas fa-table-list" style="color: var(--accent);"></i>
+                <span>1. دليل اختيار النجف والإضاءة المعمارية حسب كل غرفة (معايير قاصد كريم الهندسية)</span>
+              </h3>
+              <button type="button" class="btn-primary" data-action="add-guide-row" style="font-size: 0.82rem; padding: 0.45rem 0.95rem;">
+                <i class="fas fa-plus"></i>
+                <span>إضافة صف غرفة جديد</span>
+              </button>
+            </div>
+
+            <div class="form-grid" style="margin-bottom: 1.25rem;">
+              <div class="form-group full-width">
+                <label class="form-label">عنوان قسم الدليل الهندسي</label>
+                <input type="text" id="guideSectionTitleInput" class="form-input" placeholder="دليل اختيار النجف والإضاءة المعمارية حسب كل غرفة (معايير قاصد كريم الهندسية)">
+              </div>
+              <div class="form-group full-width">
+                <label class="form-label">الوصف المختصر أسفل العنوان</label>
+                <input type="text" id="guideSectionSubtitleInput" class="form-input" placeholder="مرجع سريع لمُلاك الفيلات ومهندسي الديكور...">
+              </div>
+            </div>
+
+            <div id="adminGuideRowsContainer" style="display: flex; flex-direction: column; gap: 0.85rem;"></div>
+          </div>
+
+          <div style="background: #FFFFFF; padding: 1.75rem 2rem; border-radius: var(--radius-md); border: 1px solid var(--border-light); box-shadow: var(--shadow-subtle);">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; border-bottom: 1px solid var(--border-light); padding-bottom: 0.85rem; margin-bottom: 1.25rem;">
+              <h3 style="font-size: 1.1rem; font-weight: 800; color: var(--text-main); margin: 0; display: flex; align-items: center; gap: 0.5rem;">
+                <i class="fas fa-circle-question" style="color: var(--accent);"></i>
+                <span>2. الأسئلة الشائعة حول أسعار النجف، المعاينة قبل الدفع، والتركيب بالشيخ زايد</span>
+              </h3>
+              <button type="button" class="btn-primary" data-action="add-faq-item" style="font-size: 0.82rem; padding: 0.45rem 0.95rem;">
+                <i class="fas fa-plus"></i>
+                <span>إضافة سؤال جديد</span>
+              </button>
+            </div>
+
+            <div class="form-grid" style="margin-bottom: 1.25rem;">
+              <div class="form-group full-width">
+                <label class="form-label">عنوان قسم الأسئلة الشائعة</label>
+                <input type="text" id="faqSectionTitleInput" class="form-input" placeholder="الأسئلة الشائعة حول أسعار النجف، المعاينة قبل الدفع، والتركيب بالشيخ زايد">
+              </div>
+              <div class="form-group full-width">
+                <label class="form-label">الوصف المختصر أسفل العنوان</label>
+                <input type="text" id="faqSectionSubtitleInput" class="form-input" placeholder="إجابات مباشرة وواضحة على أكثر أسئلة عملائنا...">
+              </div>
+            </div>
+
+            <div id="adminFaqItemsContainer" style="display: flex; flex-direction: column; gap: 0.85rem;"></div>
+          </div>
+        </div>
+      </section>
+
+      
       <section class="admin-tab-pane" id="adminPane_adminUsers">
         <div style="max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.5rem;">
           
@@ -1803,7 +1893,7 @@
   
   <script src="js/i18n.js?v=22.0" defer></script>
   <script src="js/data.js?v=22.0" defer></script>
-  <script src="js/db.js?v=23.0" defer></script>
-  <script src="js/admin.js?v=23.0" defer></script>
+  <script src="js/db.js?v=24.0" defer></script>
+  <script src="js/admin.js?v=24.0" defer></script>
 </body>
 </html>

@@ -2786,6 +2786,49 @@ export function assertSafeBackupPayload(data, depth = 0) {
 
 // Strictly Allowlist-based Public Showroom Settings Sanitizer (ASVS 13.1 & CWE-200)
 // Internal secrets, notification webhooks, supplier data, and margin notes are NEVER leaked.
+export function sanitizeLightingGuide(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const cleanText = (v, max) => typeof v === "string" ? v.replace(/[\x00-\x1F\x7F<>]/g, "").trim().slice(0, max) : "";
+  const title = cleanText(raw.title, 200);
+  const subtitle = cleanText(raw.subtitle, 400);
+  const rows = [];
+  if (Array.isArray(raw.rows)) {
+    for (const r of raw.rows.slice(0, 30)) {
+      if (!r || typeof r !== "object") continue;
+      const room = cleanText(r.room, 140);
+      const unit = cleanText(r.unit, 260);
+      const kelvin = cleanText(r.kelvin, 120);
+      const standard = cleanText(r.standard, 180);
+      const warranty = cleanText(r.warranty, 80);
+      if (room || unit) {
+        rows.push({ room, unit, kelvin, standard, warranty });
+      }
+    }
+  }
+  if (!title && !subtitle && rows.length === 0) return null;
+  return { title, subtitle, rows };
+}
+
+export function sanitizeFaqSection(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const cleanText = (v, max) => typeof v === "string" ? v.replace(/[\x00-\x1F\x7F<>]/g, "").trim().slice(0, max) : "";
+  const title = cleanText(raw.title, 200);
+  const subtitle = cleanText(raw.subtitle, 400);
+  const items = [];
+  if (Array.isArray(raw.items)) {
+    for (const it of raw.items.slice(0, 30)) {
+      if (!it || typeof it !== "object") continue;
+      const question = cleanText(it.question, 250);
+      const answer = cleanText(it.answer, 1500);
+      if (question && answer) {
+        items.push({ question, answer });
+      }
+    }
+  }
+  if (!title && !subtitle && items.length === 0) return null;
+  return { title, subtitle, items };
+}
+
 export function sanitizePublicSettings(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return Object.freeze({});
@@ -2832,6 +2875,9 @@ export function sanitizePublicSettings(raw) {
     ? raw.turnstileSiteKey.trim().slice(0, 100)
     : (process.env.TURNSTILE_SITE_KEY || "").trim().slice(0, 100);
 
+  const lightingGuide = sanitizeLightingGuide(raw.lightingGuide);
+  const faqSection = sanitizeFaqSection(raw.faqSection);
+
   return Object.freeze({
     phone,
     whatsapp,
@@ -2849,6 +2895,8 @@ export function sanitizePublicSettings(raw) {
     mapEmbedUrl,
     freeShippingThreshold,
     social,
+    ...(lightingGuide ? { lightingGuide } : {}),
+    ...(faqSection ? { faqSection } : {}),
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now()
   });
 }

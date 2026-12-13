@@ -542,9 +542,66 @@ function renderFooterCategories() {
 }
 
 // 3.4 Apply Dynamic Showroom Settings & Contact Links (Strict URL Sanitization)
+function applyDynamicGuideAndFaq(settings) {
+  if (!settings || typeof settings !== "object") return;
+
+  // 1. Lighting Guide Table (#lightingGuideTable)
+  const guide = settings.lightingGuide;
+  const guideSection = document.getElementById("lightingGuideTable");
+  if (guide && guideSection) {
+    const h2 = guideSection.querySelector(".why-kased-header h2");
+    const p = guideSection.querySelector(".why-kased-header p");
+    const tbody = guideSection.querySelector("tbody");
+    if (h2 && guide.title) h2.textContent = guide.title;
+    if (p && guide.subtitle) p.textContent = guide.subtitle;
+    if (tbody && Array.isArray(guide.rows) && guide.rows.length > 0) {
+      const frag = document.createDocumentFragment();
+      guide.rows.forEach(row => {
+        if (!row) return;
+        const tr = createSafeEl("tr", {}, [
+          createSafeEl("td", {}, [createSafeEl("strong", { textContent: String(row.room || "") })]),
+          createSafeEl("td", { textContent: String(row.unit || "") }),
+          createSafeEl("td", { textContent: String(row.kelvin || "") }),
+          createSafeEl("td", { textContent: String(row.standard || "") }),
+          createSafeEl("td", { textContent: String(row.warranty || "") })
+        ]);
+        frag.appendChild(tr);
+      });
+      safeClearContainer(tbody);
+      tbody.appendChild(frag);
+    }
+  }
+
+  // 2. FAQ Accordion (#faq)
+  const faq = settings.faqSection;
+  const faqSection = document.getElementById("faq");
+  if (faq && faqSection) {
+    const h2 = faqSection.querySelector(".faq-header h2");
+    const p = faqSection.querySelector(".faq-header p");
+    const listEl = faqSection.querySelector(".faq-list");
+    if (h2 && faq.title) h2.textContent = faq.title;
+    if (p && faq.subtitle) p.textContent = faq.subtitle;
+    if (listEl && Array.isArray(faq.items) && faq.items.length > 0) {
+      const frag = document.createDocumentFragment();
+      faq.items.forEach((item, idx) => {
+        if (!item || !item.question) return;
+        const details = createSafeEl("details", { class: "faq-item" }, [
+          createSafeEl("summary", { textContent: String(item.question || "") }),
+          createSafeEl("div", { class: "faq-answer", textContent: String(item.answer || "") })
+        ]);
+        if (idx === 0) details.setAttribute("open", "");
+        frag.appendChild(details);
+      });
+      safeClearContainer(listEl);
+      listEl.appendChild(frag);
+    }
+  }
+}
+
 function applyDynamicSettings() {
   const settings = window.KK_DB ? window.KK_DB.getSettings() : (typeof SHOWROOM_INFO !== "undefined" ? SHOWROOM_INFO : {});
   if (!settings) return;
+  applyDynamicGuideAndFaq(settings);
   if (typeof settings.turnstileSiteKey === "string" && settings.turnstileSiteKey.trim()) {
     window.TURNSTILE_SITE_KEY = settings.turnstileSiteKey.trim();
   }

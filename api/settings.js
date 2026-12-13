@@ -11,6 +11,8 @@ import {
   buildSafeRtdbPath,
   assertSafeRtdbPayload,
   sanitizePublicSettings,
+  sanitizeLightingGuide,
+  sanitizeFaqSection,
   redactSecretUrl,
   setSecurityHeaders,
   withApiHardening,
@@ -45,12 +47,12 @@ async function settingsHandler(req, res, { requestId, safeBody } = {}) {
 
   try {
     // 2. Payload Size Limit Guard (DoS Mitigation - CWE-400 / OWASP API4)
-    const MAX_SETTINGS_PAYLOAD = 50 * 1024; // 50 KB
+    const MAX_SETTINGS_PAYLOAD = 128 * 1024; // 128 KB
     const contentLength = parseInt(req.headers["content-length"] || "0", 10);
     if (contentLength > MAX_SETTINGS_PAYLOAD) {
       return res.status(413).json({
         success: false,
-        error: "حجم الطلب يتجاوز الحد الأقصى المسموح به (50 كيلوبايت)."
+        error: "حجم الطلب يتجاوز الحد الأقصى المسموح به (128 كيلوبايت)."
       });
     }
 
@@ -348,30 +350,79 @@ async function settingsHandler(req, res, { requestId, safeBody } = {}) {
           }
         }
 
+        // Enforce Super Admin only for Guide/FAQ CMS and Sales Baseline Reset
+        const isSuperAdminActor = admin.isSuperAdmin !== false && admin.adminLevel !== "sub_admin";
+        const isUpdatingSuperOnlyFields = (
+          raw.lightingGuide !== undefined ||
+          raw.faqSection !== undefined ||
+          raw.salesResetAt !== undefined
+        );
+        if (isUpdatingSuperOnlyFields && !isSuperAdminActor) {
+          return res.status(403).json({
+            success: false,
+            code: "SUPER_ADMIN_ONLY",
+            error: "تعديل دليل الإضاءة أو الأسئلة الشائعة أو تصفير عداد المبيعات متاح للسوبر أدمن فقط."
+          });
+        }
+
+        // Load existing settings so partial updates preserve untouched sections
+        let existingSettings = {};
+        try {
+          const exRes = await firebaseFetch(buildSafeRtdbPath("settings"), { cache: "no-store" });
+          if (exRes.ok) {
+            const parsedEx = await exRes.json();
+            if (parsedEx && typeof parsedEx === "object" && !Array.isArray(parsedEx)) {
+              existingSettings = parsedEx;
+            }
+          }
+        } catch (e) {}
+
+        const mergedRaw = {
+          ...existingSettings,
+          ...raw,
+          social: {
+            ...(existingSettings.social || {}),
+            ...(socialRaw || {})
+          }
+        };
+
+        const safeLightingGuide = raw.lightingGuide !== undefined
+          ? sanitizeLightingGuide(raw.lightingGuide)
+          : sanitizeLightingGuide(existingSettings.lightingGuide);
+        const safeFaqSection = raw.faqSection !== undefined
+          ? sanitizeFaqSection(raw.faqSection)
+          : sanitizeFaqSection(existingSettings.faqSection);
+        const safeSalesResetAt = raw.salesResetAt !== undefined
+          ? (Number.isFinite(Number(raw.salesResetAt)) && Number(raw.salesResetAt) >= 0 ? Math.floor(Number(raw.salesResetAt)) : 0)
+          : (Number.isFinite(Number(existingSettings.salesResetAt)) && Number(existingSettings.salesResetAt) > 0 ? Math.floor(Number(existingSettings.salesResetAt)) : 0);
+
         // 3. Strict Whitelist Construction (CWE-915 Mass Assignment Mitigation)
         const safeSettings = {
-          phone: String(raw.phone || "").trim().replace(/[<>]/g, "").slice(0, 25),
-          whatsapp: String(raw.whatsapp || "").trim().replace(/[^0-9]/g, "").slice(0, 20),
-          email: String(raw.email || "").trim().toLowerCase().slice(0, 100),
-          addressAr: String(raw.addressAr || "").trim().replace(/[<>]/g, "").slice(0, 200),
-          addressEn: String(raw.addressEn || "").trim().replace(/[<>]/g, "").slice(0, 200),
-          workingHoursAr: String(raw.workingHoursAr || raw.workingHours || "").trim().replace(/[<>]/g, "").slice(0, 100),
-          workingHoursEn: String(raw.workingHoursEn || "").trim().replace(/[<>]/g, "").slice(0, 100),
-          storeNameAr: String(raw.storeNameAr || "معرض قاصد كريم").trim().replace(/[<>]/g, "").slice(0, 100),
-          storeNameEn: String(raw.storeNameEn || "Kased Karim Showroom").trim().replace(/[<>]/g, "").slice(0, 100),
-          announcement: String(raw.announcement || "").trim().replace(/[<>]/g, "").slice(0, 200),
-          googleClientId: typeof raw.googleClientId === "string" && raw.googleClientId.trim().endsWith(".apps.googleusercontent.com")
-            ? raw.googleClientId.trim().slice(0, 150)
+          phone: String(mergedRaw.phone || "").trim().replace(/[<>]/g, "").slice(0, 25),
+          whatsapp: String(mergedRaw.whatsapp || "").trim().replace(/[^0-9]/g, "").slice(0, 20),
+          email: String(mergedRaw.email || "").trim().toLowerCase().slice(0, 100),
+          addressAr: String(mergedRaw.addressAr || "").trim().replace(/[<>]/g, "").slice(0, 200),
+          addressEn: String(mergedRaw.addressEn || "").trim().replace(/[<>]/g, "").slice(0, 200),
+          workingHoursAr: String(mergedRaw.workingHoursAr || mergedRaw.workingHours || "").trim().replace(/[<>]/g, "").slice(0, 100),
+          workingHoursEn: String(mergedRaw.workingHoursEn || "").trim().replace(/[<>]/g, "").slice(0, 100),
+          storeNameAr: String(mergedRaw.storeNameAr || "معرض قاصد كريم").trim().replace(/[<>]/g, "").slice(0, 100),
+          storeNameEn: String(mergedRaw.storeNameEn || "Kased Karim Showroom").trim().replace(/[<>]/g, "").slice(0, 100),
+          announcement: String(mergedRaw.announcement || "").trim().replace(/[<>]/g, "").slice(0, 200),
+          googleClientId: typeof mergedRaw.googleClientId === "string" && mergedRaw.googleClientId.trim().endsWith(".apps.googleusercontent.com")
+            ? mergedRaw.googleClientId.trim().slice(0, 150)
             : "",
-          mapUrl: raw.mapUrl ? String(raw.mapUrl).trim().slice(0, 500) : "",
-          mapEmbedUrl: raw.mapEmbedUrl ? String(raw.mapEmbedUrl).trim().slice(0, 800) : "",
-          freeShippingThreshold: Number.isFinite(Number(raw.freeShippingThreshold)) ? Math.max(0, Math.min(1000000, Number(raw.freeShippingThreshold))) : 5000,
+          mapUrl: mergedRaw.mapUrl ? String(mergedRaw.mapUrl).trim().slice(0, 500) : "",
+          mapEmbedUrl: mergedRaw.mapEmbedUrl ? String(mergedRaw.mapEmbedUrl).trim().slice(0, 800) : "",
+          freeShippingThreshold: Number.isFinite(Number(mergedRaw.freeShippingThreshold)) ? Math.max(0, Math.min(1000000, Number(mergedRaw.freeShippingThreshold))) : 5000,
           social: {
-            facebook: socialRaw.facebook ? String(socialRaw.facebook).trim().slice(0, 200) : "",
-            instagram: socialRaw.instagram ? String(socialRaw.instagram).trim().slice(0, 200) : "",
-            tiktok: socialRaw.tiktok ? String(socialRaw.tiktok).trim().slice(0, 200) : "",
+            facebook: mergedRaw.social?.facebook ? String(mergedRaw.social.facebook).trim().slice(0, 200) : "",
+            instagram: mergedRaw.social?.instagram ? String(mergedRaw.social.instagram).trim().slice(0, 200) : "",
+            tiktok: mergedRaw.social?.tiktok ? String(mergedRaw.social.tiktok).trim().slice(0, 200) : "",
             designerUrl: "https://karimodesign.vercel.app/"
           },
+          ...(safeLightingGuide ? { lightingGuide: safeLightingGuide } : {}),
+          ...(safeFaqSection ? { faqSection: safeFaqSection } : {}),
+          ...(safeSalesResetAt > 0 ? { salesResetAt: safeSalesResetAt } : {}),
           updatedAt: Date.now()
         };
 
@@ -388,6 +439,18 @@ async function settingsHandler(req, res, { requestId, safeBody } = {}) {
         }
 
         await bumpSyncMetadata("settings_update");
+        if (isUpdatingSuperOnlyFields) {
+          await recordAuditLog({
+            action: raw.salesResetAt !== undefined ? "sales_baseline_reset" : "guide_faq_updated",
+            entityType: "settings",
+            entityId: "settings",
+            entityName: raw.salesResetAt !== undefined ? "تصفير عداد المبيعات" : "دليل الإضاءة والأسئلة الشائعة",
+            actor,
+            details: raw.salesResetAt !== undefined
+              ? "تصفير إحصائيات المبيعات والعائد والوحدات المباعة لبدء التشغيل الفعلي"
+              : "تحديث محتوى دليل اختيار النجف والإضاءة المعمارية والأسئلة الشائعة"
+          });
+        }
         return res.status(200).json({ success: true, updated: "settings", settings: safeSettings });
       }
 
@@ -590,8 +653,8 @@ async function settingsHandler(req, res, { requestId, safeBody } = {}) {
 
 export default withApiHardening(settingsHandler, {
   allowedMethods: ["GET", "PUT", "POST", "PATCH", "DELETE"],
-  maxBodyBytes: 64 * 1024,
+  maxBodyBytes: 128 * 1024,
   maxDepth: 6,
-  maxKeys: 150,
+  maxKeys: 600,
   context: "/api/settings"
 });

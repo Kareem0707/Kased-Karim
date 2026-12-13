@@ -891,8 +891,10 @@ class KasedKarimDB {
       isExclusive: Boolean(productData.isExclusive),
       isBestSeller: Boolean(productData.isBestSeller),
       isNew: true,
+      isCustom: true,
       rating: 5.0,
       reviewsCount: 1,
+      baseSalesCount: 0,
       salesCount: 0,
       specs: {
         dimensions: (productData.specs && productData.specs.dimensions) || "",
@@ -1224,7 +1226,10 @@ class KasedKarimDB {
 
       if (paymentStatus === "collected") {
         order.paidAt = Date.now();
+      } else {
+        delete order.paidAt;
       }
+      this.recalculateAllProductSales();
 
       safeApiFetch("/api/orders", {
         method: "PATCH",
@@ -1337,32 +1342,57 @@ class KasedKarimDB {
     }
   }
 
+  getSalesResetTimestamp() {
+    try {
+      const s = this.getSettings();
+      const ts = Number(s && s.salesResetAt);
+      return Number.isFinite(ts) && ts > 0 ? ts : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  isOrderRealizedSale(order) {
+    if (!order || typeof order !== "object") return false;
+    const status = String(order.status || "").trim().toLowerCase();
+    const paymentStatus = String(order.paymentStatus || "").trim().toLowerCase();
+    const isDelivered = status === "delivered" || status === "completed";
+    const isCollected = paymentStatus === "collected" || paymentStatus === "paid";
+    if (!isDelivered || !isCollected) return false;
+
+    const resetAt = this.getSalesResetTimestamp();
+    if (resetAt > 0) {
+      const orderTs = Number(order.paidAt) || Number(order.updatedAt) || Number(order.timestamp) || 0;
+      if (orderTs < resetAt) return false;
+    }
+    return true;
+  }
+
   recalculateAllProductSales() {
     const orders = this.getOrders();
     const products = this.getProducts();
-    const activeOrders = orders.filter(o => o && o.status !== "cancelled");
+    const realizedOrders = orders.filter(o => this.isOrderRealizedSale(o));
 
     const salesMap = new Map();
-    activeOrders.forEach(o => {
-      if (Array.isArray(o.items)) {
-        o.items.forEach(it => {
-          if (it && it.id) {
-            salesMap.set(it.id, (salesMap.get(it.id) || 0) + (parseInt(it.qty, 10) || 1));
-          }
-        });
-      }
+    realizedOrders.forEach(o => {
+      const items = Array.isArray(o.items) ? o.items : (o.items && typeof o.items === "object" ? Object.values(o.items) : []);
+      items.forEach(it => {
+        if (it && it.id) {
+          salesMap.set(it.id, (salesMap.get(it.id) || 0) + (parseInt(it.qty, 10) || 1));
+        }
+      });
     });
 
     let hasChanges = false;
     products.forEach(p => {
       if (!p) return;
       const orderSales = salesMap.get(p.id) || 0;
-      if (typeof p.baseSalesCount !== "number") {
-        p.baseSalesCount = p.salesCount || (p.isCustom ? 0 : 10);
+      if (p.baseSalesCount !== 0) {
+        p.baseSalesCount = 0;
+        hasChanges = true;
       }
-      const calculated = p.baseSalesCount + orderSales;
-      if (p.salesCount !== calculated) {
-        p.salesCount = calculated;
+      if (p.salesCount !== orderSales) {
+        p.salesCount = orderSales;
         hasChanges = true;
       }
     });
@@ -1381,41 +1411,38 @@ class KasedKarimDB {
     const orders = this.getOrders();
     const products = this.getProducts();
 
-    const activeOrders = orders.filter(o => o && o.status !== "cancelled");
-    const totalRevenue = activeOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+    const realizedOrders = orders.filter(o => this.isOrderRealizedSale(o));
+    const totalRevenue = realizedOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
     const totalOrdersCount = orders.length;
-    const pendingOrdersCount = orders.filter(o => o && o.status === "pending").length;
+    const pendingOrdersCount = orders.filter(o => o && (o.status === "pending" || o.status === "received")).length;
     const activeProductsCount = products.length;
 
     const salesMap = new Map();
-    activeOrders.forEach(o => {
-      if (Array.isArray(o.items)) {
-        o.items.forEach(it => {
-          if (it && it.id) {
-            salesMap.set(it.id, (salesMap.get(it.id) || 0) + (parseInt(it.qty, 10) || 1));
-          }
-        });
-      }
+    const revenueMap = new Map();
+    realizedOrders.forEach(o => {
+      const items = Array.isArray(o.items) ? o.items : (o.items && typeof o.items === "object" ? Object.values(o.items) : []);
+      items.forEach(it => {
+        if (it && it.id) {
+          const qty = parseInt(it.qty, 10) || 1;
+          const unitPrice = Number(it.price) || 0;
+          salesMap.set(it.id, (salesMap.get(it.id) || 0) + qty);
+          revenueMap.set(it.id, (revenueMap.get(it.id) || 0) + qty * unitPrice);
+        }
+      });
     });
 
     const enrichedProducts = products.map(p => {
       const orderSales = salesMap.get(p.id) || 0;
-      const base = typeof p.baseSalesCount === "number" ? p.baseSalesCount : (p.salesCount || (p.isCustom ? 0 : 10));
-      const totalSales = Math.max(p.salesCount || 0, base + orderSales);
       return {
         ...p,
-        salesCount: totalSales,
-        totalRevenue: totalSales * (Number(p.price) || 0)
+        baseSalesCount: 0,
+        salesCount: orderSales,
+        totalRevenue: revenueMap.get(p.id) || (orderSales * (Number(p.price) || 0))
       };
     });
 
     const bestSellers = [...enrichedProducts]
-      .sort((a, b) => {
-        if (a.isBestSeller && !b.isBestSeller && (b.salesCount || 0) < 50) return -1;
-        if (!a.isBestSeller && b.isBestSeller && (a.salesCount || 0) < 50) return 1;
-        return (b.salesCount || 0) - (a.salesCount || 0);
-      })
-      .slice(0, 10);
+      .sort((a, b) => (b.salesCount || 0) - (a.salesCount || 0));
 
     return {
       totalRevenue,

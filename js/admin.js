@@ -411,6 +411,7 @@ const ADMIN_TAB_REQUIRED_PERMS = {
   audit: ["audit"],
   settings: ["settings"],
   backup: ["backup"],
+  guideFaq: "SUPER_ADMIN_ONLY",
   adminUsers: "SUPER_ADMIN_ONLY"
 };
 
@@ -478,6 +479,11 @@ function applyAdminPermissionsUI(user) {
   const backupBanner = document.getElementById("adminDailyBackupBanner");
   if (backupBanner && !canBackup) {
     backupBanner.style.display = "none";
+  }
+
+  const resetSalesBtn = document.getElementById("btnResetSalesBaseline");
+  if (resetSalesBtn) {
+    resetSalesBtn.style.display = isSuper ? "inline-flex" : "none";
   }
 
   // 4. Switch to the first permitted tab if currently active tab is not permitted
@@ -1272,6 +1278,7 @@ function switchAdminTab(tabKey, element) {
   if (tabKey === "audit" && typeof renderAdminAuditLogs === "function") renderAdminAuditLogs();
   if (tabKey === "settings") loadAdminSettingsValues();
   if (tabKey === "backup") renderAdminBackupView();
+  if (tabKey === "guideFaq") renderAdminGuideFaq();
   if (tabKey === "adminUsers") renderAdminSubAdmins();
 }
 
@@ -1346,16 +1353,20 @@ function renderAdminOverview() {
   const allOrders = window.KK_DB.getOrders() || [];
   const allProducts = window.KK_DB.getProducts() || [];
 
+  const isRealized = (o) => typeof window.KK_DB.isOrderRealizedSale === "function"
+    ? window.KK_DB.isOrderRealizedSale(o)
+    : (o && (o.status === "delivered" || o.status === "completed") && (o.paymentStatus === "collected" || o.paymentStatus === "paid"));
+
   const cutoff = getSalesDateCutoff(dateFilter);
   const periodOrders = cutoff > 0
-    ? allOrders.filter(o => o && (Number(o.timestamp) || 0) >= cutoff)
+    ? allOrders.filter(o => o && (Number(o.paidAt) || Number(o.updatedAt) || Number(o.timestamp) || 0) >= cutoff)
     : allOrders;
 
-  const activePeriodOrders = periodOrders.filter(o => o && o.status !== "cancelled" && o.status !== "failed");
-  const periodRevenue = activePeriodOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+  const realizedPeriodOrders = periodOrders.filter(isRealized);
+  const periodRevenue = realizedPeriodOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
   const periodPendingCount = periodOrders.filter(o => o && (o.status === "pending" || o.status === "received")).length;
 
-  // Update KPIs (reflecting selected date range)
+  // Update KPIs (Revenue strictly reflects Delivered + Cash Collected orders only)
   const revEl = document.getElementById("kpiRevenue");
   const ordersEl = document.getElementById("kpiOrdersCount");
   const productsEl = document.getElementById("kpiProductsCount");
@@ -1366,10 +1377,10 @@ function renderAdminOverview() {
   if (productsEl) productsEl.textContent = formatSafeInt(analytics.activeProductsCount);
   if (pendingEl) pendingEl.textContent = formatSafeInt(cutoff > 0 ? periodPendingCount : analytics.pendingOrdersCount);
 
-  // Build product sales dataset (period-aware)
+  // Build REAL product sales dataset (Delivered + Cash Collected ONLY, zero fake baseline)
   const periodSalesMap = new Map();
   const periodRevenueMap = new Map();
-  activePeriodOrders.forEach(o => {
+  realizedPeriodOrders.forEach(o => {
     const items = Array.isArray(o.items) ? o.items : (o.items && typeof o.items === "object" ? Object.values(o.items) : []);
     items.forEach(it => {
       if (!it || !it.id) return;
@@ -1383,19 +1394,11 @@ function renderAdminOverview() {
   let rowsData = allProducts.map(p => {
     const orderSales = periodSalesMap.get(p.id) || 0;
     const unitPrice = Number(p.price) || 0;
-    if (cutoff > 0) {
-      return {
-        ...p,
-        salesCount: orderSales,
-        totalRevenue: periodRevenueMap.get(p.id) || (orderSales * unitPrice)
-      };
-    }
-    const base = typeof p.baseSalesCount === "number" ? p.baseSalesCount : (p.salesCount || (p.isCustom ? 0 : 10));
-    const totalSales = Math.max(p.salesCount || 0, base + orderSales);
     return {
       ...p,
-      salesCount: totalSales,
-      totalRevenue: totalSales * unitPrice
+      baseSalesCount: 0,
+      salesCount: orderSales,
+      totalRevenue: periodRevenueMap.get(p.id) || (orderSales * unitPrice)
     };
   });
 
@@ -2099,6 +2102,7 @@ function changeOrderStatus(orderId, newStatus) {
   showToast(`✅ تم تحديث حالة الطلب #${orderId} إلى: ${statusLabels[nextNorm] || nextNorm}`);
   renderAdminOrders();
   renderAdminOverview();
+  renderAdminInventory();
 }
 
 // =============================================================================
@@ -2374,6 +2378,50 @@ function initAdminEventDelegation() {
       case "reset-inventory-filters": {
         e.preventDefault();
         resetInventoryFilters();
+        break;
+      }
+
+      case "reset-sales-baseline": {
+        e.preventDefault();
+        resetSalesBaselineNow();
+        break;
+      }
+
+      case "add-guide-row": {
+        e.preventDefault();
+        addAdminGuideRow();
+        break;
+      }
+
+      case "remove-guide-row": {
+        e.preventDefault();
+        const rowEl = trigger.closest(".admin-guide-row-card");
+        if (rowEl) rowEl.remove();
+        break;
+      }
+
+      case "add-faq-item": {
+        e.preventDefault();
+        addAdminFaqItem();
+        break;
+      }
+
+      case "remove-faq-item": {
+        e.preventDefault();
+        const itemEl = trigger.closest(".admin-faq-item-card");
+        if (itemEl) itemEl.remove();
+        break;
+      }
+
+      case "save-guide-faq": {
+        e.preventDefault();
+        saveAdminGuideFaq();
+        break;
+      }
+
+      case "reset-guide-faq-default": {
+        e.preventDefault();
+        resetAdminGuideFaqToDefault();
         break;
       }
 
@@ -2833,7 +2881,29 @@ function renderAdminInventory() {
   const categoryFilter = document.getElementById("inventoryCategoryFilter")?.value || "all";
   const sortFilter = document.getElementById("inventorySortFilter")?.value || "default";
 
-  let products = [...allProducts];
+  const allOrders = window.KK_DB.getOrders() || [];
+  const isRealized = (o) => typeof window.KK_DB.isOrderRealizedSale === "function"
+    ? window.KK_DB.isOrderRealizedSale(o)
+    : (o && (o.status === "delivered" || o.status === "completed") && (o.paymentStatus === "collected" || o.paymentStatus === "paid"));
+
+  const realSalesMap = new Map();
+  const realRevenueMap = new Map();
+  allOrders.filter(isRealized).forEach(o => {
+    const items = Array.isArray(o.items) ? o.items : (o.items && typeof o.items === "object" ? Object.values(o.items) : []);
+    items.forEach(it => {
+      if (!it || !it.id) return;
+      const qty = parseInt(it.qty, 10) || 1;
+      const unitPrice = Number(it.price) || 0;
+      realSalesMap.set(it.id, (realSalesMap.get(it.id) || 0) + qty);
+      realRevenueMap.set(it.id, (realRevenueMap.get(it.id) || 0) + qty * unitPrice);
+    });
+  });
+
+  let products = allProducts.map(item => {
+    const sold = realSalesMap.get(item.id) || 0;
+    const rev = realRevenueMap.get(item.id) || (sold * (Number(item.price) || 0));
+    return { ...item, _realSalesCount: sold, _realRevenue: rev };
+  });
 
   if (categoryFilter !== "all") {
     products = products.filter(item => String(item.category || "") === categoryFilter);
@@ -2847,9 +2917,9 @@ function renderAdminInventory() {
   }
 
   if (sortFilter === "sales_desc") {
-    products.sort((a, b) => (Number(b.salesCount) || 0) - (Number(a.salesCount) || 0));
+    products.sort((a, b) => (b._realSalesCount || 0) - (a._realSalesCount || 0));
   } else if (sortFilter === "revenue_desc") {
-    products.sort((a, b) => ((Number(b.salesCount) || 0) * (Number(b.price) || 0)) - ((Number(a.salesCount) || 0) * (Number(a.price) || 0)));
+    products.sort((a, b) => (b._realRevenue || 0) - (a._realRevenue || 0));
   } else if (sortFilter === "price_desc") {
     products.sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0));
   } else if (sortFilter === "price_asc") {
@@ -2882,8 +2952,8 @@ function renderAdminInventory() {
   const frag = document.createDocumentFragment();
 
   products.forEach(item => {
-    const unitsSold = formatSafeInt(item.salesCount);
-    const totalRev = unitsSold * (Number(item.price) || 0);
+    const unitsSold = formatSafeInt(item._realSalesCount, 0);
+    const totalRev = Number(item._realRevenue) || 0;
 
     const thumbImg = createSafeEl("img", {
       class: "seller-thumb",
@@ -5382,6 +5452,7 @@ function toggleOrderPayment(orderId, newPaymentStatus) {
   showToast(msg);
   renderAdminOrders();
   renderAdminOverview();
+  renderAdminInventory();
 }
 window.toggleOrderPayment = toggleOrderPayment;
 
@@ -6259,7 +6330,66 @@ async function renderAdminGoogleUsers() {
 
   try {
     const customers = window.KK_DB ? await window.KK_DB.getCustomersList() : [];
-    adminCustomersCache = Array.isArray(customers) ? customers : [];
+    const baseList = Array.isArray(customers) ? customers.map(c => ({ ...c })) : [];
+    const orders = window.KK_DB && typeof window.KK_DB.getOrders === "function" ? (window.KK_DB.getOrders() || []) : [];
+
+    // Build lookup maps from orders (newest first) to backfill phone numbers for registered customers
+    const phoneByCustomerId = new Map();
+    const phoneByEmail = new Map();
+    const phoneByName = new Map();
+    const sortedOrders = [...orders].sort((a, b) => (Number(b?.timestamp) || 0) - (Number(a?.timestamp) || 0));
+
+    sortedOrders.forEach(o => {
+      if (!o || !o.customer) return;
+      const phone = String(o.customer.phone || "").trim();
+      if (!phone) return;
+      const cid = String(o.customerId || o.customer.id || "").trim();
+      const email = String(o.email || o.customer.email || "").trim().toLowerCase();
+      const name = String(o.customer.name || "").trim().toLowerCase();
+      if (cid && !phoneByCustomerId.has(cid)) phoneByCustomerId.set(cid, phone);
+      if (email && !phoneByEmail.has(email)) phoneByEmail.set(email, phone);
+      if (name && !phoneByName.has(name)) phoneByName.set(name, phone);
+    });
+
+    const seenEmails = new Set();
+    const seenPhones = new Set();
+    baseList.forEach(c => {
+      const cid = String(c.id || "").trim();
+      const email = String(c.email || "").trim().toLowerCase();
+      const name = String(c.name || "").trim().toLowerCase();
+      if (!c.phone || !String(c.phone).trim()) {
+        const matchedPhone = (cid && phoneByCustomerId.get(cid))
+          || (email && phoneByEmail.get(email))
+          || (name && phoneByName.get(name))
+          || "";
+        if (matchedPhone) c.phone = matchedPhone;
+      }
+      if (email) seenEmails.add(email);
+      if (c.phone && String(c.phone).trim()) seenPhones.add(String(c.phone).replace(/\D/g, ""));
+    });
+
+    // Also include guest/order customers who left a phone number in checkout orders
+    sortedOrders.forEach(o => {
+      if (!o || !o.customer) return;
+      const phone = String(o.customer.phone || "").trim();
+      const cleanDigits = phone.replace(/\D/g, "");
+      const email = String(o.email || o.customer.email || "").trim().toLowerCase();
+      const name = String(o.customer.name || "").trim();
+      if (!phone && !email) return;
+      if (email && seenEmails.has(email)) return;
+      if (cleanDigits && seenPhones.has(cleanDigits)) return;
+      if (email) seenEmails.add(email);
+      if (cleanDigits) seenPhones.add(cleanDigits);
+      baseList.push({
+        id: `order-cust-${cleanDigits || o.id}`,
+        name: name || "عميل طلب مباشر",
+        email: email || "— (طلب مباشر بدون تسجيل)",
+        phone,
+        createdAt: o.timestamp || o.updatedAt || Date.now()
+      });
+    });
+
+    adminCustomersCache = baseList;
   } catch (e) {
     adminCustomersCache = [];
   }
@@ -6816,6 +6946,317 @@ if (typeof window !== "undefined") {
   window.renderAdminOrders = renderAdminOrders;
   window.renderAdminOverview = renderAdminOverview;
   window.renderAdminInventory = renderAdminInventory;
+}
+
+// ----------------------------------------------------------------------------
+// SUPER ADMIN CMS: LIGHTING GUIDE & FAQ EDITOR + SALES BASELINE RESET
+// ----------------------------------------------------------------------------
+const DEFAULT_LIGHTING_GUIDE = {
+  title: "دليل اختيار النجف والإضاءة المعمارية حسب كل غرفة (معايير قاصد كريم الهندسية)",
+  subtitle: "مرجع سريع لمُلاك الفيلات ومهندسي الديكور في مصر لتحديد درجة الكلفن (Kelvin) ونوع الوحدة المناسبة قبل الشراء.",
+  rows: [
+    {
+      room: "الريسبشن والأسقف المرتفعة (Double Height)",
+      unit: "ثريا كريستال عصفور أو نجف مودرن حلقي + سبوت أنتي جلير",
+      kelvin: "2700K – 3000K (دافئ فاخر)",
+      standard: "CRI > 95 + طلاء نحاس PVD",
+      warranty: "3 – 5 سنوات"
+    },
+    {
+      room: "الممرات وغرف النوم الماستر",
+      unit: "أباليك حائط (أونيكس/نحاس) + أباجورات جانبية",
+      kelvin: "2700K (دافئ مريح للعين)",
+      standard: "إضاءة غير مباشرة بدون توهج",
+      warranty: "3 سنوات"
+    },
+    {
+      room: "غرف المعيشة والمطابخ المفتوحة",
+      unit: "أنظمة ماجنتيك تراك (Magnetic Track 48V) + ليد بروفايل + دلاية جزيرة",
+      kelvin: "3000K – 4000K (دافئ / محايد)",
+      standard: "جهد آمن 48V + قابلية تعديل المسار",
+      warranty: "3 – 5 سنوات"
+    },
+    {
+      room: "حدائق الفيلات والواجهات والأسوار",
+      unit: "فوانيس سور + بولارد ممرات + حربة أشجار + إضاءة درج سلم",
+      kelvin: "3000K (إبراز معماري دافئ)",
+      standard: "حماية IP65 ضد الأمطار والأتربة",
+      warranty: "3 سنوات"
+    }
+  ]
+};
+
+const DEFAULT_FAQ_SECTION = {
+  title: "الأسئلة الشائعة حول أسعار النجف، المعاينة قبل الدفع، والتركيب بالشيخ زايد",
+  subtitle: "إجابات مباشرة وواضحة على أكثر أسئلة عملائنا ومهندسي الديكور قبل الحجز أو زيارة المعرض.",
+  items: [
+    {
+      question: "أين يقع معرض قاصد كريم للإضاءة في الشيخ زايد وما مواعيد العمل؟",
+      answer: "يقع معرض قاصد كريم للإضاءة الفاخرة في الحي الأول بمدينة الشيخ زايد، سنتر الطاهرة (رقم 39، المحور المركزي)، محافظة الجيزة. يستقبل المعرض الزوار يومياً طوال أيام الأسبوع من الساعة 11:00 صباحاً حتى 11:00 مساءً، ويمكن التواصل المباشر أو حجز استشارة عبر الهاتف وواتساب على رقم 01006367690."
+    },
+    {
+      question: "ما أنواع النجف ووحدات الإضاءة المتوفرة لدى قاصد كريم؟",
+      answer: "يوفر المعرض تشكيلة متكاملة من الإضاءة الداخلية والخارجية تشمل: النجف المودرن والنيوكلاسيك، ثريات كريستال عصفور للأسقف المرتفعة (Double Height)، الدلايات، أباليك الحائط، الأباجورات واللمباديرات، أنظمة الماجنتيك تراك (48V)، الليد بروفايل، سبوت لايت أنتي جلير، وإضاءة الحدائق والواجهات المقاومة للماء (IP65). جميع الوحدات مزودة بشرائح LED عالية الكفاءة (CRI > 95)."
+    },
+    {
+      question: "هل يمكن معاينة النجف ووحدات الإضاءة قبل الدفع؟ وما سياسة الشحن؟",
+      answer: "نعم، يتيح معرض قاصد كريم الدفع عند الاستلام (COD) بعد المعاينة الفعلية الكاملة للقطعة والتأكد من سلامة الكريستال والمقاسات بحضور مندوبنا. نوفر شحناً وتوصيلاً مؤمّناً ضد الكسر للشيخ زايد و6 أكتوبر والقاهرة الجديدة خلال 1 إلى 3 أيام عمل، وللإسكندرية والساحل الشمالي وباقي المحافظات خلال 3 إلى 5 أيام عمل بتغليف احترافي مخصص."
+    },
+    {
+      question: "ما مدة الضمان المعتمد على وحدات الإضاءة والنجف في قاصد كريم؟",
+      answer: "تخضع كافة وحدات الإضاءة لدى قاصد كريم لضمان معتمد يتراوح بين 3 إلى 5 سنوات وفقاً لفئة المنتج ومواصفاته الفنية. يغطي الضمان عيوب التصنيع، شرائح الـ LED، المحوّلات (الترانسات)، وحدات التعتيم، وثبات طلاء الهيكل، مع توفر قطع غيار وصيانة مباشرة عبر مركز خدمة المعرض في الشيخ زايد."
+    },
+    {
+      question: "كيف أختار مقاس النجفة ودرجة لون الإضاءة المناسبة لغرفة الاستقبال (الريسبشن)؟",
+      answer: "القاعدة الهندسية لقطر النجفة المناسبة هي جمع طول الغرفة وعرضها بالمتر وتحويل الناتج إلى سنتيمترات تقريباً (مثال: غرفة 4×5 أمتار يناسبها قطر 80 إلى 90 سم). أما درجة اللون، فيُفضل 2700K إلى 3000K (دافئ) للريسبشن وغرف النوم لإبراز فخامة الديكور، و4000K (محايد) للمطابخ والمكاتب."
+    },
+    {
+      question: "ما الفرق بين الماجنتيك تراك (Magnetic Track) والسبوت لايت التقليدي في الجبس بورد؟",
+      answer: "يتيح نظام الماجنتيك تراك (48 فولت آمن) تحريك وتبديل وحدات الإضاءة (سبوت، لينيار، دلاية) مغناطيسياً على نفس المسار دون تكسير في السقف عند تغيير توزيع الأثاث، مما يجعله مثالياً للتشطيبات المودرن. أما السبوت لايت المدمج (Anti-Glare) فيوفر إضاءة عامة مركزة ومخفية بسعر اقتصادي أكثر."
+    }
+  ]
+};
+
+function buildGuideRowCard(row = {}) {
+  return createSafeEl("div", {
+    class: "admin-guide-row-card",
+    style: "background: #F8FAFC; border: 1px solid var(--border-light); border-radius: 10px; padding: 1rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; align-items: end;"
+  }, [
+    createSafeEl("div", {}, [
+      createSafeEl("label", { class: "form-label", style: "font-size: 0.76rem; margin-bottom: 0.25rem;", textContent: "الفراغ / الغرفة" }),
+      createSafeEl("input", { type: "text", class: "form-input guide-row-room", value: String(row.room || ""), placeholder: "مثال: الريسبشن والأسقف المرتفعة" })
+    ]),
+    createSafeEl("div", {}, [
+      createSafeEl("label", { class: "form-label", style: "font-size: 0.76rem; margin-bottom: 0.25rem;", textContent: "الوحدة الموصى بها" }),
+      createSafeEl("input", { type: "text", class: "form-input guide-row-unit", value: String(row.unit || ""), placeholder: "مثال: ثريا كريستال عصفور + سبوت" })
+    ]),
+    createSafeEl("div", {}, [
+      createSafeEl("label", { class: "form-label", style: "font-size: 0.76rem; margin-bottom: 0.25rem;", textContent: "درجة حرارة اللون (Kelvin)" }),
+      createSafeEl("input", { type: "text", class: "form-input guide-row-kelvin", value: String(row.kelvin || ""), placeholder: "2700K – 3000K" })
+    ]),
+    createSafeEl("div", {}, [
+      createSafeEl("label", { class: "form-label", style: "font-size: 0.76rem; margin-bottom: 0.25rem;", textContent: "معيار الجودة / الحماية" }),
+      createSafeEl("input", { type: "text", class: "form-input guide-row-standard", value: String(row.standard || ""), placeholder: "CRI > 95 + طلاء نحاس PVD" })
+    ]),
+    createSafeEl("div", { style: "display: flex; gap: 0.5rem; align-items: end;" }, [
+      createSafeEl("div", { style: "flex: 1;" }, [
+        createSafeEl("label", { class: "form-label", style: "font-size: 0.76rem; margin-bottom: 0.25rem;", textContent: "مدة الضمان" }),
+        createSafeEl("input", { type: "text", class: "form-input guide-row-warranty", value: String(row.warranty || ""), placeholder: "3 – 5 سنوات" })
+      ]),
+      createSafeEl("button", {
+        type: "button",
+        class: "btn-secondary",
+        dataset: { action: "remove-guide-row" },
+        style: "padding: 0.55rem 0.7rem; color: #DC2626; border-color: rgba(220,38,38,0.3);",
+        title: "حذف هذا الصف"
+      }, [createSafeEl("i", { class: "fas fa-trash-alt" })])
+    ])
+  ]);
+}
+
+function buildFaqItemCard(item = {}) {
+  return createSafeEl("div", {
+    class: "admin-faq-item-card",
+    style: "background: #F8FAFC; border: 1px solid var(--border-light); border-radius: 10px; padding: 1rem; display: flex; flex-direction: column; gap: 0.65rem;"
+  }, [
+    createSafeEl("div", { style: "display: flex; gap: 0.6rem; align-items: center;" }, [
+      createSafeEl("input", {
+        type: "text",
+        class: "form-input faq-item-question",
+        value: String(item.question || ""),
+        placeholder: "اكتب السؤال الشائع هنا...",
+        style: "flex: 1; font-weight: 700;"
+      }),
+      createSafeEl("button", {
+        type: "button",
+        class: "btn-secondary",
+        dataset: { action: "remove-faq-item" },
+        style: "padding: 0.55rem 0.75rem; color: #DC2626; border-color: rgba(220,38,38,0.3);",
+        title: "حذف هذا السؤال"
+      }, [createSafeEl("i", { class: "fas fa-trash-alt" })])
+    ]),
+    createSafeEl("textarea", {
+      class: "form-textarea faq-item-answer",
+      rows: "3",
+      placeholder: "اكتب الإجابة الواضحة والمفصلة هنا...",
+      textContent: String(item.answer || "")
+    })
+  ]);
+}
+
+function addAdminGuideRow(rowData = {}) {
+  const container = document.getElementById("adminGuideRowsContainer");
+  if (!container) return;
+  container.appendChild(buildGuideRowCard(rowData));
+}
+
+function addAdminFaqItem(itemData = {}) {
+  const container = document.getElementById("adminFaqItemsContainer");
+  if (!container) return;
+  container.appendChild(buildFaqItemCard(itemData));
+}
+
+function renderAdminGuideFaq() {
+  if (!isCurrentUserSuperAdmin()) return;
+  const settings = window.KK_DB ? window.KK_DB.getSettings() : {};
+  const guide = (settings && settings.lightingGuide && Array.isArray(settings.lightingGuide.rows) && settings.lightingGuide.rows.length > 0)
+    ? settings.lightingGuide
+    : DEFAULT_LIGHTING_GUIDE;
+  const faq = (settings && settings.faqSection && Array.isArray(settings.faqSection.items) && settings.faqSection.items.length > 0)
+    ? settings.faqSection
+    : DEFAULT_FAQ_SECTION;
+
+  const gTitle = document.getElementById("guideSectionTitleInput");
+  const gSub = document.getElementById("guideSectionSubtitleInput");
+  if (gTitle) gTitle.value = guide.title || DEFAULT_LIGHTING_GUIDE.title;
+  if (gSub) gSub.value = guide.subtitle || DEFAULT_LIGHTING_GUIDE.subtitle;
+
+  const rowsWrap = document.getElementById("adminGuideRowsContainer");
+  if (rowsWrap) {
+    safeClearContainer(rowsWrap);
+    guide.rows.forEach(r => rowsWrap.appendChild(buildGuideRowCard(r)));
+  }
+
+  const fTitle = document.getElementById("faqSectionTitleInput");
+  const fSub = document.getElementById("faqSectionSubtitleInput");
+  if (fTitle) fTitle.value = faq.title || DEFAULT_FAQ_SECTION.title;
+  if (fSub) fSub.value = faq.subtitle || DEFAULT_FAQ_SECTION.subtitle;
+
+  const faqWrap = document.getElementById("adminFaqItemsContainer");
+  if (faqWrap) {
+    safeClearContainer(faqWrap);
+    faq.items.forEach(it => faqWrap.appendChild(buildFaqItemCard(it)));
+  }
+}
+
+async function saveAdminGuideFaq() {
+  if (!isCurrentUserSuperAdmin()) {
+    showToast("⛔ هذا القسم مخصص للسوبر أدمن فقط", "error");
+    return;
+  }
+  const btn = document.getElementById("btnSaveGuideFaq");
+  if (btn) btn.disabled = true;
+
+  try {
+    const rows = [];
+    document.querySelectorAll("#adminGuideRowsContainer .admin-guide-row-card").forEach(card => {
+      const room = card.querySelector(".guide-row-room")?.value?.trim() || "";
+      const unit = card.querySelector(".guide-row-unit")?.value?.trim() || "";
+      const kelvin = card.querySelector(".guide-row-kelvin")?.value?.trim() || "";
+      const standard = card.querySelector(".guide-row-standard")?.value?.trim() || "";
+      const warranty = card.querySelector(".guide-row-warranty")?.value?.trim() || "";
+      if (room || unit) rows.push({ room, unit, kelvin, standard, warranty });
+    });
+
+    const items = [];
+    document.querySelectorAll("#adminFaqItemsContainer .admin-faq-item-card").forEach(card => {
+      const question = card.querySelector(".faq-item-question")?.value?.trim() || "";
+      const answer = card.querySelector(".faq-item-answer")?.value?.trim() || "";
+      if (question && answer) items.push({ question, answer });
+    });
+
+    const lightingGuide = {
+      title: document.getElementById("guideSectionTitleInput")?.value?.trim() || DEFAULT_LIGHTING_GUIDE.title,
+      subtitle: document.getElementById("guideSectionSubtitleInput")?.value?.trim() || DEFAULT_LIGHTING_GUIDE.subtitle,
+      rows
+    };
+    const faqSection = {
+      title: document.getElementById("faqSectionTitleInput")?.value?.trim() || DEFAULT_FAQ_SECTION.title,
+      subtitle: document.getElementById("faqSectionSubtitleInput")?.value?.trim() || DEFAULT_FAQ_SECTION.subtitle,
+      items
+    };
+
+    const res = await fetch("/api/settings?type=settings", {
+      method: "PUT",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ type: "settings", settings: { lightingGuide, faqSection } })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      showToast(`❌ ${data.error || "تعذر حفظ الدليل والأسئلة الشائعة"}`, "error");
+      return;
+    }
+
+    if (window.KK_DB && data.settings) {
+      try {
+        localStorage.setItem("kk_settings_v2", JSON.stringify(data.settings));
+      } catch (e) {}
+      window.SHOWROOM_INFO = data.settings;
+      await window.KK_DB.syncSettingsFromCloud();
+    }
+    showToast("✅ تم حفظ ومزامنة دليل الإضاءة والأسئلة الشائعة مع المتجر بنجاح!");
+  } catch (e) {
+    showToast("❌ تعذر الاتصال بالخادم أثناء الحفظ", "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function resetAdminGuideFaqToDefault() {
+  if (!confirm("هل تريد استعادة النصوص الافتراضية لدليل الإضاءة والأسئلة الشائعة؟ (اضغط حفظ بعد الاستعادة لتطبيقها على المتجر)")) return;
+  const gTitle = document.getElementById("guideSectionTitleInput");
+  const gSub = document.getElementById("guideSectionSubtitleInput");
+  if (gTitle) gTitle.value = DEFAULT_LIGHTING_GUIDE.title;
+  if (gSub) gSub.value = DEFAULT_LIGHTING_GUIDE.subtitle;
+  const rowsWrap = document.getElementById("adminGuideRowsContainer");
+  if (rowsWrap) {
+    safeClearContainer(rowsWrap);
+    DEFAULT_LIGHTING_GUIDE.rows.forEach(r => rowsWrap.appendChild(buildGuideRowCard(r)));
+  }
+
+  const fTitle = document.getElementById("faqSectionTitleInput");
+  const fSub = document.getElementById("faqSectionSubtitleInput");
+  if (fTitle) fTitle.value = DEFAULT_FAQ_SECTION.title;
+  if (fSub) fSub.value = DEFAULT_FAQ_SECTION.subtitle;
+  const faqWrap = document.getElementById("adminFaqItemsContainer");
+  if (faqWrap) {
+    safeClearContainer(faqWrap);
+    DEFAULT_FAQ_SECTION.items.forEach(it => faqWrap.appendChild(buildFaqItemCard(it)));
+  }
+  showToast("ℹ️ تمت استعادة المحتوى الافتراضي — اضغط «حفظ ومزامنة مع المتجر» للاعتماد");
+}
+
+async function resetSalesBaselineNow() {
+  if (!isCurrentUserSuperAdmin()) {
+    showToast("⛔ هذا الإجراء متاح للسوبر أدمن فقط", "error");
+    return;
+  }
+  if (!confirm("هل أنت متأكد من تصفير إحصائيات المبيعات والعائد والوحدات المباعة الآن لبدء التشغيل الفعلي من الصفر؟\n\n(لن يتم حذف الطلبات من السجل، بل سيبدأ حساب المبيعات والعائد من الطلبات المسلمة والمحصلة نقدياً اعتباراً من هذه اللحظة فقط.)")) {
+    return;
+  }
+  try {
+    const resetTs = Date.now();
+    const res = await fetch("/api/settings?type=settings", {
+      method: "PUT",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ type: "settings", settings: { salesResetAt: resetTs } })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      showToast(`❌ ${data.error || "تعذر تصفير عداد المبيعات"}`, "error");
+      return;
+    }
+    if (window.KK_DB && data.settings) {
+      try {
+        localStorage.setItem("kk_settings_v2", JSON.stringify(data.settings));
+      } catch (e) {}
+      window.SHOWROOM_INFO = data.settings;
+      window.KK_DB.recalculateAllProductSales();
+    }
+    renderAdminOverview();
+    renderAdminInventory();
+    showToast("✅ تم تصفير إحصائيات المبيعات والعائد والوحدات المباعة بنجاح — جاهز للتشغيل الفعلي!");
+  } catch (e) {
+    showToast("❌ تعذر الاتصال بالخادم لتصفير عداد المبيعات", "error");
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.renderAdminGuideFaq = renderAdminGuideFaq;
+  window.saveAdminGuideFaq = saveAdminGuideFaq;
+  window.resetSalesBaselineNow = resetSalesBaselineNow;
   window.renderAdminCategories = renderAdminCategories;
   window.renderAdminBackupView = renderAdminBackupView;
   window.renderAdminDeliveryAreas = renderAdminDeliveryAreas;

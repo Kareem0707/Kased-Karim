@@ -942,6 +942,24 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
         });
       }
 
+      // Sync customer phone/address back to customers/{verifiedCustomerId} so Customer Registry always has phone numbers
+      if (verifiedCustomerId && customerObj.phone) {
+        try {
+          const customerPatch = {
+            phone: customerObj.phone,
+            updatedAt: now
+          };
+          if (customerObj.address) customerPatch.address = customerObj.address;
+          assertSafeRtdbPayload(customerPatch);
+          await firebaseFetch(buildSafeRtdbPath("customers", verifiedCustomerId), {
+            method: "PATCH",
+            cache: "no-store",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(customerPatch)
+          });
+        } catch (e) {}
+      }
+
       // Increment coupon usage count atomically via CAS so usageLimit cannot be bypassed infinitely
       if (appliedCouponId) {
         await firebaseCas(buildSafeRtdbPath("coupons", appliedCouponId), (current) => {
