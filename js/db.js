@@ -586,14 +586,27 @@ class KasedKarimDB {
 
     try {
       const t = Date.now();
-      const res = await safeApiFetch(`/api/products?t=${t}`, {
+      const res = await safeApiFetch(`/api/products?t=${t}&page=1&limit=50`, {
         cache: "no-store",
         timeout: 8000
       });
 
       if (res.ok && res.data && res.data.success && Array.isArray(res.data.products) && res.data.products.length > 0) {
+        let allFetchedProducts = [...res.data.products];
+        const totalPages = Number(res.data.totalPages) || 1;
+        if (totalPages > 1) {
+          for (let page = 2; page <= totalPages; page++) {
+            const pageRes = await safeApiFetch(`/api/products?t=${t}&page=${page}&limit=50`, {
+              cache: "no-store",
+              timeout: 8000
+            });
+            if (pageRes.ok && pageRes.data && pageRes.data.success && Array.isArray(pageRes.data.products)) {
+              allFetchedProducts = allFetchedProducts.concat(pageRes.data.products);
+            }
+          }
+        }
         // Backend is authoritative for Soft Delete (strictly excludes deleted_at items)
-        const cloudProducts = res.data.products.filter(p => p && p.id && !p.deleted_at && p.deleted !== true);
+        const cloudProducts = allFetchedProducts.filter(p => p && p.id && !p.deleted_at && p.deleted !== true);
         try {
           localStorage.removeItem("kk_deleted_product_ids_v1");
         } catch (e) {}

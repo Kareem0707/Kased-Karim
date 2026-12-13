@@ -679,7 +679,8 @@
               <i class="fas fa-warehouse" style="color: var(--accent);"></i>
               <span>مخزون وكتالوج وحدات الإضاءة المتاحة بالمعرض</span>
             </div>
-            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+            <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;">
+              <span id="inventorySummaryText" style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted);"></span>
               <button class="btn-secondary" style="font-size: 0.85rem; padding: 0.5rem 0.9rem;" data-action="export-catalog" title="تحميل نسخة احتياطية من الكتالوج">
                 <i class="fas fa-download"></i> تصدير الكتالوج
               </button>
@@ -687,6 +688,31 @@
                 <i class="fas fa-plus"></i> إضافة قطعة جديدة
               </button>
             </div>
+          </div>
+
+          <div class="sales-filter-bar" style="display: flex; flex-wrap: wrap; gap: 0.65rem; align-items: center; background: #F8FAFC; border: 1px solid var(--border-light); border-radius: 10px; padding: 0.85rem 1rem; margin-bottom: 1rem;">
+            <div style="position: relative; flex: 1 1 220px; min-width: 190px;">
+              <i class="fas fa-search" style="position: absolute; right: 0.8rem; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: 0.82rem;"></i>
+              <input type="text" id="inventorySearchInput" placeholder="بحث باسم وحدة الإضاءة أو التصنيف..." style="width: 100%; border: 1px solid var(--border-light); background: #FFFFFF; padding: 0.48rem 2.2rem 0.48rem 0.75rem; border-radius: 7px; font-size: 0.83rem; font-family: inherit;">
+            </div>
+
+            <select id="inventoryCategoryFilter" class="custom-select" style="padding: 0.48rem 0.8rem; font-size: 0.82rem; min-width: 150px;">
+              <option value="all">جميع التصنيفات</option>
+            </select>
+
+            <select id="inventorySortFilter" class="custom-select" style="padding: 0.48rem 0.8rem; font-size: 0.82rem; min-width: 165px;">
+              <option value="default">الترتيب الافتراضي</option>
+              <option value="sales_desc">الأكثر مبيعاً (الكمية)</option>
+              <option value="revenue_desc">الأعلى عائداً (ج.م)</option>
+              <option value="price_desc">السعر: الأعلى أولاً</option>
+              <option value="price_asc">السعر: الأقل أولاً</option>
+              <option value="name_asc">الاسم (أ - ي)</option>
+            </select>
+
+            <button type="button" id="btnResetInventoryFilters" class="btn-secondary" data-action="reset-inventory-filters" style="padding: 0.48rem 0.85rem; font-size: 0.8rem;">
+              <i class="fas fa-rotate-left"></i>
+              <span>إعادة تعيين</span>
+            </button>
           </div>
           <div style="overflow-x: auto;">
             <table class="best-sellers-table">
@@ -1777,7 +1803,7 @@
   
   <script src="js/i18n.js?v=22.0" defer></script>
   <script src="js/data.js?v=22.0" defer></script>
-  <script src="js/db.js?v=22.0" defer></script>
-  <script src="js/admin.js?v=22.0" defer></script>
+  <script src="js/db.js?v=23.0" defer></script>
+  <script src="js/admin.js?v=23.0" defer></script>
 </body>
 </html>

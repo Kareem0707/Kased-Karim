@@ -1078,13 +1078,14 @@
       });
     }
 
-    // 5-Stage Stepper
+    // 6-Stage Stepper
     const steps = [
       document.getElementById("step1"),
       document.getElementById("step2"),
       document.getElementById("step3"),
       document.getElementById("step4"),
-      document.getElementById("step5")
+      document.getElementById("step5"),
+      document.getElementById("step6")
     ];
     const stepperFill = document.getElementById("trackStepperFill");
     const badgeDisplay = document.getElementById("trackStatusBadgeDisplay");
@@ -1096,7 +1097,7 @@
     const rawStatus = (order.status || "received").toLowerCase();
 
     if (rawStatus === "received" || rawStatus === "pending") {
-      if (stepperFill) stepperFill.style.width = "10%";
+      if (stepperFill) stepperFill.style.width = "8%";
       if (steps[0]) steps[0].classList.add("active");
       if (badgeDisplay) {
         badgeDisplay.className = "status-badge-live status-pending";
@@ -1110,7 +1111,7 @@
       }
       if (msgText) msgText.textContent = order.statusMessage || "تم استلام الطلب وتوثيقه سحابياً، وجارٍ مراجعته بمعرض قاصد كريم بالشيخ زايد.";
     } else if (rawStatus === "confirmed") {
-      if (stepperFill) stepperFill.style.width = "35%";
+      if (stepperFill) stepperFill.style.width = "25%";
       if (steps[0]) steps[0].classList.add("completed");
       if (steps[1]) steps[1].classList.add("active");
       if (badgeDisplay) {
@@ -1125,7 +1126,7 @@
       }
       if (msgText) msgText.textContent = order.statusMessage || "تم تأكيد طلبك والتحقق من المواصفات الفنية وجارٍ البدء في التجهيز.";
     } else if (rawStatus === "preparing" || rawStatus === "processing") {
-      if (stepperFill) stepperFill.style.width = "60%";
+      if (stepperFill) stepperFill.style.width = "45%";
       if (steps[0]) steps[0].classList.add("completed");
       if (steps[1]) steps[1].classList.add("completed");
       if (steps[2]) steps[2].classList.add("active");
@@ -1141,10 +1142,11 @@
       }
       if (msgText) msgText.textContent = order.statusMessage || "جارٍ تجهيز وفحص وحدات الإضاءة بعناية فائقة بصالة العرض.";
     } else if (rawStatus === "packed") {
-      if (stepperFill) stepperFill.style.width = "72%";
+      if (stepperFill) stepperFill.style.width = "65%";
       if (steps[0]) steps[0].classList.add("completed");
       if (steps[1]) steps[1].classList.add("completed");
-      if (steps[2]) steps[2].classList.add("active");
+      if (steps[2]) steps[2].classList.add("completed");
+      if (steps[3]) steps[3].classList.add("active");
       if (badgeDisplay) {
         badgeDisplay.className = "status-badge-live status-processing";
         badgeDisplay.style.cssText = "";
@@ -1157,11 +1159,12 @@
       }
       if (msgText) msgText.textContent = order.statusMessage || "تم فحص وحدات الإضاءة وتغليفها بأمان تام وجاهزة للتسليم للمندوب.";
     } else if (rawStatus === "shipped") {
-      if (stepperFill) stepperFill.style.width = "85%";
+      if (stepperFill) stepperFill.style.width = "83%";
       if (steps[0]) steps[0].classList.add("completed");
       if (steps[1]) steps[1].classList.add("completed");
       if (steps[2]) steps[2].classList.add("completed");
-      if (steps[3]) steps[3].classList.add("active");
+      if (steps[3]) steps[3].classList.add("completed");
+      if (steps[4]) steps[4].classList.add("active");
       if (badgeDisplay) {
         badgeDisplay.className = "status-badge-live status-shipped";
         badgeDisplay.style.cssText = "";

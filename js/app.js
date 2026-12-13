@@ -84,7 +84,16 @@ function sanitizeUrl(rawUrl, { allowTel = false, allowMailto = false, fallback =
   return fallback;
 }
 
+const SAFE_STORE_IMAGE_DATA_URI_RE = /^data:image\/(jpeg|jpg|png|webp|avif);base64,[A-Za-z0-9+/=]+$/;
+const MAX_STORE_IMAGE_DATA_URI_LEN = 2 * 1024 * 1024;
+
 function sanitizeImageUrl(rawUrl, fallback = DEFAULT_FALLBACK_IMAGE) {
+  if (typeof rawUrl === "string") {
+    const clean = rawUrl.replace(/[\x00-\x1F\x7F]/g, "").trim();
+    if (clean && clean.length <= MAX_STORE_IMAGE_DATA_URI_LEN && SAFE_STORE_IMAGE_DATA_URI_RE.test(clean)) {
+      return clean;
+    }
+  }
   const safe = sanitizeUrl(rawUrl, { fallback });
   return safe === "#" ? fallback : safe;
 }

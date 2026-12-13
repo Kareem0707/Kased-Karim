@@ -85,10 +85,10 @@
         "costPrice": { ".validate": "!newData.exists() || newData.val() == null || (newData.isNumber() && newData.val() >= 0)" },
         "stock": { ".validate": "!newData.exists() || (newData.isNumber() && newData.val() >= 0)" },
         "inStock": { ".validate": "!newData.exists() || newData.isBoolean()" },
-        "image": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 1000)" },
-        "secondaryImage": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 1000)" },
+        "image": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 1500000)" },
+        "secondaryImage": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 1500000)" },
         "images": {
-          "$imgIdx": { ".validate": "newData.isString() && newData.val().length <= 1000" }
+          "$imgIdx": { ".validate": "newData.isString() && newData.val().length <= 1500000" }
         },
         "description": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 5000)" },
         "shortDescription": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 500)" },

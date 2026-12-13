@@ -175,6 +175,22 @@ function createSafeEl(tag, attrs = {}, children = []) {
 }
 
 const DEFAULT_ADMIN_FALLBACK_IMAGE = "https://images.unsplash.com/photo-1543198126-a8ad8e47fb22?auto=format&fit=crop&w=300&q=80";
+const SAFE_ADMIN_IMAGE_DATA_URI_RE = /^data:image\/(jpeg|jpg|png|webp|avif);base64,[A-Za-z0-9+/=]+$/;
+const MAX_ADMIN_IMAGE_DATA_URI_LEN = 2 * 1024 * 1024;
+
+function sanitizeAdminImageUrl(rawUrl, fallback = DEFAULT_ADMIN_FALLBACK_IMAGE) {
+  if (typeof rawUrl !== "string") return fallback;
+  const clean = rawUrl.replace(/[\x00-\x1F\x7F]/g, "").trim();
+  if (!clean) return fallback;
+
+  // Strictly allow only safe raster image data URIs (JPEG/PNG/WEBP/AVIF; blocks SVG/HTML/JS)
+  if (clean.length <= MAX_ADMIN_IMAGE_DATA_URI_LEN && SAFE_ADMIN_IMAGE_DATA_URI_RE.test(clean)) {
+    return clean;
+  }
+
+  const safe = sanitizeAdminUrl(clean, { allowedProtocols: ["https:"], allowRelative: true, fallback });
+  return safe === "#" ? fallback : safe;
+}
 
 function sanitizeAdminUrl(rawUrl, { allowedProtocols = ["https:"], allowRelative = true, fallback = "#" } = {}) {
   if (typeof rawUrl !== "string") return fallback;
@@ -262,7 +278,7 @@ function escapeCsvCell(val) {
 
 function setSafeImageWithFallback(imgEl, rawSrc, fallbackSrc = DEFAULT_ADMIN_FALLBACK_IMAGE) {
   if (!imgEl) return;
-  const safeSrc = sanitizeAdminUrl(rawSrc, { allowedProtocols: ["https:"], allowRelative: true, fallback: fallbackSrc });
+  const safeSrc = sanitizeAdminImageUrl(rawSrc, fallbackSrc);
   imgEl.src = safeSrc === "#" ? fallbackSrc : safeSrc;
   imgEl.loading = "lazy";
   let handled = false;
@@ -1272,7 +1288,7 @@ function populateSalesReportCategoryFilter() {
 
   const catMap = new Map();
   cats.forEach(c => {
-    if (c && c.id) catMap.set(String(c.id), String(c.name || c.id));
+    if (c && c.id && c.id !== "all") catMap.set(String(c.id), String(c.name || c.id));
   });
   products.forEach(p => {
     if (p && p.category && !catMap.has(String(p.category))) {
@@ -1409,7 +1425,7 @@ function renderAdminOverview() {
   });
 
   const isFiltered = Boolean(searchQuery || categoryFilter !== "all" || dateFilter !== "all" || sortFilter !== "sales_desc");
-  const visibleRows = isFiltered ? rowsData : rowsData.slice(0, 15);
+  const visibleRows = rowsData;
 
   const summaryEl = document.getElementById("salesReportSummaryText");
   if (summaryEl) {
@@ -1417,7 +1433,7 @@ function renderAdminOverview() {
     const sumRev = visibleRows.reduce((s, x) => s + (Number(x.totalRevenue) || 0), 0);
     summaryEl.textContent = isFiltered
       ? `نتائج الفلتر: ${formatSafeInt(visibleRows.length)} وحدة • ${formatSafeInt(sumUnits)} قطعة مباعة • العائد: ${formatSafeMoney(sumRev)} ج.م`
-      : `عرض أعلى ${formatSafeInt(visibleRows.length)} وحدة مبيعاً`;
+      : `عرض جميع وحدات المتجر (${formatSafeInt(visibleRows.length)} وحدة) • ${formatSafeInt(sumUnits)} قطعة مباعة`;
   }
 
   // Render Best Sellers Table
@@ -2355,6 +2371,12 @@ function initAdminEventDelegation() {
         break;
       }
 
+      case "reset-inventory-filters": {
+        e.preventDefault();
+        resetInventoryFilters();
+        break;
+      }
+
       case "toggle-image-mode": {
         e.preventDefault();
         toggleImageInputMode();
@@ -2763,15 +2785,94 @@ function contactCustomerViaWhatsApp(orderId) {
 // ----------------------------------------------------------------------------
 // 5. RENDER INVENTORY & DELETE / EDIT PRODUCTS
 // ----------------------------------------------------------------------------
+function populateInventoryCategoryFilter() {
+  const catSelect = document.getElementById("inventoryCategoryFilter");
+  if (!catSelect || !window.KK_DB) return;
+
+  const currentVal = catSelect.value || "all";
+  const cats = typeof window.KK_DB.getCategories === "function" ? window.KK_DB.getCategories() : [];
+  const products = window.KK_DB.getProducts() || [];
+
+  const catMap = new Map();
+  cats.forEach(c => {
+    if (c && c.id && c.id !== "all") catMap.set(String(c.id), String(c.name || c.id));
+  });
+  products.forEach(p => {
+    if (p && p.category && !catMap.has(String(p.category))) {
+      catMap.set(String(p.category), String(p.categoryName || p.category));
+    }
+  });
+
+  safeClearContainer(catSelect);
+  catSelect.appendChild(createSafeEl("option", { value: "all", textContent: "جميع التصنيفات" }));
+  catMap.forEach((label, id) => {
+    catSelect.appendChild(createSafeEl("option", { value: id, textContent: label }));
+  });
+  catSelect.value = catMap.has(currentVal) ? currentVal : "all";
+}
+
+function resetInventoryFilters() {
+  const searchEl = document.getElementById("inventorySearchInput");
+  const catEl = document.getElementById("inventoryCategoryFilter");
+  const sortEl = document.getElementById("inventorySortFilter");
+  if (searchEl) searchEl.value = "";
+  if (catEl) catEl.value = "all";
+  if (sortEl) sortEl.value = "default";
+  renderAdminInventory();
+}
+
 function renderAdminInventory() {
   if (!window.KK_DB) return;
-  const products = window.KK_DB.getProducts();
+  populateInventoryCategoryFilter();
+
+  const allProducts = window.KK_DB.getProducts() || [];
   const container = document.getElementById("adminInventoryTableBody");
   if (!container) return;
 
+  const searchQuery = (document.getElementById("inventorySearchInput")?.value || "").trim().toLowerCase();
+  const categoryFilter = document.getElementById("inventoryCategoryFilter")?.value || "all";
+  const sortFilter = document.getElementById("inventorySortFilter")?.value || "default";
+
+  let products = [...allProducts];
+
+  if (categoryFilter !== "all") {
+    products = products.filter(item => String(item.category || "") === categoryFilter);
+  }
+
+  if (searchQuery) {
+    products = products.filter(item => {
+      const hay = `${item.name || ""} ${item.enName || ""} ${item.categoryName || ""} ${item.style || ""} ${item.warranty || ""} ${item.id || ""} ${item.sku || ""}`.toLowerCase();
+      return hay.includes(searchQuery);
+    });
+  }
+
+  if (sortFilter === "sales_desc") {
+    products.sort((a, b) => (Number(b.salesCount) || 0) - (Number(a.salesCount) || 0));
+  } else if (sortFilter === "revenue_desc") {
+    products.sort((a, b) => ((Number(b.salesCount) || 0) * (Number(b.price) || 0)) - ((Number(a.salesCount) || 0) * (Number(a.price) || 0)));
+  } else if (sortFilter === "price_desc") {
+    products.sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0));
+  } else if (sortFilter === "price_asc") {
+    products.sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
+  } else if (sortFilter === "name_asc") {
+    products.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "ar"));
+  }
+
+  const isFiltered = Boolean(searchQuery || categoryFilter !== "all" || sortFilter !== "default");
+  const summaryEl = document.getElementById("inventorySummaryText");
+  if (summaryEl) {
+    summaryEl.textContent = isFiltered
+      ? `نتائج البحث: ${formatSafeInt(products.length)} من ${formatSafeInt(allProducts.length)} وحدة`
+      : `إجمالي الوحدات: ${formatSafeInt(allProducts.length)} وحدة`;
+  }
+
   if (!products || products.length === 0) {
     const emptyRow = createSafeEl("tr", {}, [
-      createSafeEl("td", { colspan: "5", style: "text-align:center; padding: 2rem; color: var(--text-muted);", textContent: "لا توجد منتجات مسجلة في المتجر حالياً" })
+      createSafeEl("td", {
+        colspan: "5",
+        style: "text-align:center; padding: 2rem; color: var(--text-muted);",
+        textContent: isFiltered ? "لا توجد وحدات مطابقة لمعايير البحث أو الفلتر المحدد" : "لا توجد منتجات مسجلة في المتجر حالياً"
+      })
     ]);
     safeClearContainer(container);
     container.appendChild(emptyRow);
@@ -2958,7 +3059,7 @@ window.openEditProductModal = openProductEditorPage;
 
 function closeProductEditor() {
   // Return smoothly to the inventory tab
-  const invTabBtn = document.querySelectorAll(".admin-tab-btn")[3] || document.querySelector('[onclick*="inventory"]');
+  const invTabBtn = document.querySelector('.admin-tab-btn[data-tab="inventory"]');
   switchAdminTab("inventory", invTabBtn);
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -3168,7 +3269,12 @@ async function handleEditImageUpload(file, isSecondary = false) {
   if (!file) return;
   try {
     showToast("⏳ جاري ضغط ومعالجة الصورة...");
-    const base64 = await compressImageFile(file, 900, 900, 0.78);
+    const compressed = await compressImageFile(file, 900, 900, 0.78);
+    const base64 = typeof compressed === "string" ? compressed : (compressed?.dataUrl || "");
+    if (!base64) {
+      showToast("⚠️ تعذر قراءة بيانات الصورة المضغوطة");
+      return;
+    }
     if (isSecondary) {
       document.getElementById("editProductSecondaryImageUrl").value = base64;
       const previewEl = document.getElementById("editProductSecondaryImagePreview");
@@ -3188,6 +3294,7 @@ async function handleEditImageUpload(file, isSecondary = false) {
         placeholderEl.style.display = "none";
       }
     }
+    updateLiveEditorPreview();
     showToast("✅ تم تحميل وضغط الصورة بنجاح");
   } catch (err) {
     showToast("⚠️ تعذر معالجة الصورة، تأكد من صيغتها");
@@ -3261,7 +3368,7 @@ function compressImageFile(file, maxWidth = 800, maxHeight = 800, quality = 0.75
 async function processAndPreviewImage(file, targetType) {
   try {
     showToast("جاري معالجة وتحسين صورة الوحدة...");
-    const res = await compressImageFile(file, 1200, 1200, 0.85);
+    const res = await compressImageFile(file, 900, 900, 0.78);
 
     if (targetType === "primary") {
       const finalInput = document.getElementById("adminUnitImageFinal");
@@ -3549,7 +3656,7 @@ function handleAdminAddProductForm(e) {
     resetSecondaryImage();
 
     // Switch to inventory tab
-    switchAdminTab("inventory", document.querySelectorAll(".admin-tab-btn")[3]);
+    switchAdminTab("inventory", document.querySelector('.admin-tab-btn[data-tab="inventory"]'));
   }
 }
 
@@ -3994,6 +4101,15 @@ function setupAdminListeners() {
   const salesSort = document.getElementById("salesReportSortFilter");
   if (salesSort) salesSort.addEventListener("change", renderAdminOverview);
 
+  const invSearch = document.getElementById("inventorySearchInput");
+  if (invSearch) invSearch.addEventListener("input", renderAdminInventory);
+
+  const invCat = document.getElementById("inventoryCategoryFilter");
+  if (invCat) invCat.addEventListener("change", renderAdminInventory);
+
+  const invSort = document.getElementById("inventorySortFilter");
+  if (invSort) invSort.addEventListener("change", renderAdminInventory);
+
   const checkoutForm = document.getElementById("checkoutOrderForm");
   if (checkoutForm) checkoutForm.addEventListener("submit", handleCheckoutSubmit);
 
@@ -4351,13 +4467,14 @@ function renderTrackedOrderUI(order) {
     itemsContainer.appendChild(frag);
   }
 
-  // Visual Stepper (5 Stages)
+  // Visual Stepper (6 Stages)
   const steps = [
     document.getElementById("step1"),
     document.getElementById("step2"),
     document.getElementById("step3"),
     document.getElementById("step4"),
-    document.getElementById("step5")
+    document.getElementById("step5"),
+    document.getElementById("step6")
   ];
   const stepperFill = document.getElementById("trackStepperFill");
   const badgeDisplay = document.getElementById("trackStatusBadgeDisplay");
@@ -4371,10 +4488,10 @@ function renderTrackedOrderUI(order) {
     }
   });
 
-  const status = order.status || "pending";
+  const status = (order.status || "pending").toLowerCase();
 
-  if (status === "pending") {
-    if (stepperFill) stepperFill.style.width = "10%";
+  if (status === "pending" || status === "received") {
+    if (stepperFill) stepperFill.style.width = "8%";
     if (steps[0]) steps[0].classList.add("active");
     if (badgeDisplay) {
       badgeDisplay.className = "status-badge-live status-pending";
@@ -4387,7 +4504,7 @@ function renderTrackedOrderUI(order) {
     }
     if (msgText) msgText.textContent = "تم استلام وتسجيل طلبك بنجاح، وقيد المراجعة وتأكيد الموعد بمعرض قاصد كريم بالشيخ زايد.";
   } else if (status === "confirmed") {
-    if (stepperFill) stepperFill.style.width = "35%";
+    if (stepperFill) stepperFill.style.width = "25%";
     if (steps[0]) steps[0].classList.add("completed");
     if (steps[1]) steps[1].classList.add("active");
     if (badgeDisplay) {
@@ -4400,8 +4517,8 @@ function renderTrackedOrderUI(order) {
       msgBox.style.color = "#1E40AF";
     }
     if (msgText) msgText.textContent = "تم تأكيد طلب وحدات الإضاءة بنجاح، والطلب معتمد للتجهيز والتسليم.";
-  } else if (status === "processing") {
-    if (stepperFill) stepperFill.style.width = "62%";
+  } else if (status === "processing" || status === "preparing") {
+    if (stepperFill) stepperFill.style.width = "45%";
     if (steps[0]) steps[0].classList.add("completed");
     if (steps[1]) steps[1].classList.add("completed");
     if (steps[2]) steps[2].classList.add("active");
@@ -4415,12 +4532,29 @@ function renderTrackedOrderUI(order) {
       msgBox.style.color = "#6B21A8";
     }
     if (msgText) msgText.textContent = "جاري تجميع وفحص واختبار وحدات الإضاءة بمستودع المعرض بالشيخ زايد للتأكد من مطابقتها لأعلى معايير الجودة.";
-  } else if (status === "shipped") {
-    if (stepperFill) stepperFill.style.width = "85%";
+  } else if (status === "packed") {
+    if (stepperFill) stepperFill.style.width = "65%";
     if (steps[0]) steps[0].classList.add("completed");
     if (steps[1]) steps[1].classList.add("completed");
     if (steps[2]) steps[2].classList.add("completed");
     if (steps[3]) steps[3].classList.add("active");
+    if (badgeDisplay) {
+      badgeDisplay.className = "status-badge-live status-processing";
+      safeClearContainer(badgeDisplay); badgeDisplay.appendChild(createSafeEl("i", { class: "fas fa-box-open" })); badgeDisplay.appendChild(document.createTextNode(" تم التغليف والتأمين"));
+    }
+    if (msgBox) {
+      msgBox.style.background = "#F5F3FF";
+      msgBox.style.borderColor = "#DDD6FE";
+      msgBox.style.color = "#5B21B6";
+    }
+    if (msgText) msgText.textContent = "تم فحص وحدات الإضاءة وتغليفها بأمان تام وجاهزة للتسليم للمندوب.";
+  } else if (status === "shipped") {
+    if (stepperFill) stepperFill.style.width = "83%";
+    if (steps[0]) steps[0].classList.add("completed");
+    if (steps[1]) steps[1].classList.add("completed");
+    if (steps[2]) steps[2].classList.add("completed");
+    if (steps[3]) steps[3].classList.add("completed");
+    if (steps[4]) steps[4].classList.add("active");
     if (badgeDisplay) {
       badgeDisplay.className = "status-badge-live status-shipped";
       safeClearContainer(badgeDisplay); badgeDisplay.appendChild(createSafeEl("i", { class: "fas fa-truck-fast" })); badgeDisplay.appendChild(document.createTextNode(" خرج للشحن والتوصيل"));
@@ -4430,8 +4564,8 @@ function renderTrackedOrderUI(order) {
       msgBox.style.borderColor = "#A7F3D0";
       msgBox.style.color = "#065F46";
     }
-    if (msgText) msgText.textContent = "خرجت الشحنة مع مندوب التوصيل المعتمد بالشيخ زايد، وجاري التوجه لموقع الفيلا / العقار المحدد.";
-  } else if (status === "completed") {
+    if (msgText) msgText.textContent = "خرجت الشحنة مع مندوب التوصيل المعتمد بالشيخ زايد، وفي الطريق إليكم الآن.";
+  } else if (status === "completed" || status === "delivered") {
     if (stepperFill) stepperFill.style.width = "100%";
     steps.forEach(s => s && s.classList.add("completed"));
     if (badgeDisplay) {

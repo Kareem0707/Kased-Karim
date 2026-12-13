@@ -38,7 +38,7 @@ export const revalidate = 0;
 
 // System Constraints & Boundary Limits (Axis 3 & 4)
 const MAX_BULK_PAYLOAD_SIZE = 2 * 1024 * 1024;      // 2 MB
-const MAX_SINGLE_PAYLOAD_SIZE = 50 * 1024;          // 50 KB
+const MAX_SINGLE_PAYLOAD_SIZE = 1024 * 1024;        // 1 MB (supports compressed base64 product images)
 const MAX_BULK_PRODUCTS_COUNT = 500;
 const MAX_PRODUCT_IMAGES = 15;
 const MAX_PRODUCT_VARIANTS = 50;
@@ -793,7 +793,7 @@ async function productsHandler(req, res, { requestId, safeBody } = {}) {
       let body = req.body;
       if (typeof body === "string") {
         if (body.length > MAX_SINGLE_PAYLOAD_SIZE) {
-          return res.status(413).json({ success: false, error: "حجم الطلب يتجاوز الحد المسموح به (50 كيلوبايت)." });
+          return res.status(413).json({ success: false, error: "حجم الطلب يتجاوز الحد المسموح به (1 ميجابايت)." });
         }
         try { body = JSON.parse(body); } catch (e) {
           return res.status(400).json({ success: false, error: "صيغة البيانات (JSON) غير صالحة." });
