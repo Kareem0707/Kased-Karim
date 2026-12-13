@@ -481,11 +481,6 @@ function applyAdminPermissionsUI(user) {
     backupBanner.style.display = "none";
   }
 
-  const resetSalesBtn = document.getElementById("btnResetSalesBaseline");
-  if (resetSalesBtn) {
-    resetSalesBtn.style.display = isSuper ? "inline-flex" : "none";
-  }
-
   // 4. Switch to the first permitted tab if currently active tab is not permitted
   const activeBtn = document.querySelector(".admin-tab-btn.active");
   const activeTabKey = activeBtn ? activeBtn.dataset.tab : "overview";

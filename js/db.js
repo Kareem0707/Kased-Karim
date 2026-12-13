@@ -1886,12 +1886,14 @@ class KasedKarimDB {
       orders: Array.isArray(safeBackupData.orders) ? safeBackupData.orders.length : 0,
       categories: Array.isArray(safeBackupData.categories) ? safeBackupData.categories.length : 0
     };
-    const computedRevenue = (safeBackupData.analytics && Number(safeBackupData.analytics.totalRevenue))
-      || (Array.isArray(safeBackupData.orders)
-        ? safeBackupData.orders
-            .filter(o => o && o.status !== "cancelled" && o.status !== "failed")
-            .reduce((s, o) => s + (Number(o.total) || 0), 0)
-        : 0);
+    const hasExplicitAnalyticsRev = safeBackupData.analytics && typeof safeBackupData.analytics.totalRevenue === "number" && Number.isFinite(safeBackupData.analytics.totalRevenue);
+    const computedRevenue = hasExplicitAnalyticsRev
+      ? safeBackupData.analytics.totalRevenue
+      : (Array.isArray(safeBackupData.orders)
+          ? safeBackupData.orders
+              .filter(o => this.isOrderRealizedSale(o))
+              .reduce((s, o) => s + (Number(o.total) || 0), 0)
+          : 0);
 
     const newPoint = {
       id: "RST-" + Date.now().toString().slice(-7) + "-" + Math.floor(10 + Math.random() * 90),
