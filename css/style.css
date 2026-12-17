@@ -2158,7 +2158,7 @@ body.overlay-open .floating-circle-whatsapp {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
-  margin-bottom: 1.25rem;
+  margin-bottom: 0.65rem;
 }
 .spec-pill {
   background: #F9F9FB;
@@ -2168,6 +2168,31 @@ body.overlay-open .floating-circle-whatsapp {
   padding: 0.25rem 0.6rem;
   border-radius: 3px;
   border: 1px solid #EAEAEA;
+}
+
+/* Stock Availability Indicator */
+.product-stock-indicator {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 0.35rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  margin-bottom: 0.85rem;
+}
+.product-stock-indicator.is-in-stock {
+  color: #047857;
+  background: rgba(4, 120, 87, 0.1);
+}
+.product-stock-indicator.is-low-stock {
+  color: #B45309;
+  background: rgba(180, 83, 9, 0.12);
+}
+.product-stock-indicator.is-out-of-stock {
+  color: #B91C1C;
+  background: rgba(185, 28, 28, 0.12);
 }
 
 /* Price & Action Row */

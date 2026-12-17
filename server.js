@@ -1303,12 +1303,13 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
+      const isActive = (body.active === false || body.active === 0 || body.hidden === true) ? 0 : 1;
       const id = body.id || `prod_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       const stmt = db.prepare(`
         INSERT INTO products (
           id, sku, name, en_name, category_id, category_name, price, sale_price, cost_price,
           stock, image, description, active, featured, deleted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
       `);
 
       stmt.run(
@@ -1324,6 +1325,7 @@ const server = http.createServer(async (req, res) => {
         rawStock,
         safeProductImage,
         String(body.description || "").slice(0, 500),
+        isActive,
         body.featured ? 1 : 0
       );
 

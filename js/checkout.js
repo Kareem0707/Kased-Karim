@@ -147,6 +147,9 @@
   };
 
   window.openCheckoutModal = function () {
+    if (typeof window.reconcileCartWithStock === "function") {
+      window.reconcileCartWithStock(true);
+    }
     const cartItems = getCartItems();
     if (!cartItems || cartItems.length === 0) {
       showToast("سلة طلباتك فارغة! تفضل باختيار وحدات الإضاءة أولاً.");
@@ -553,6 +556,18 @@
       return;
     }
 
+    if (typeof window.reconcileCartWithStock === "function") {
+      const wasAdjusted = window.reconcileCartWithStock(true);
+      if (wasAdjusted) {
+        if (typeof window.openCheckoutModal === "function" && getCartItems().length > 0) {
+          window.openCheckoutModal();
+        } else if (typeof closeCheckoutModal === "function") {
+          closeCheckoutModal();
+        }
+        return;
+      }
+    }
+
     const cartItems = getCartItems();
     if (!cartItems || cartItems.length === 0) {
       showToast("⚠️ سلة طلباتك فارغة! تفضل باختيار وحدات الإضاءة أولاً.");
@@ -662,6 +677,11 @@
         showToast(`⚠️ ${msg}`, "error", 9000);
       } else {
         showToast(`❌ تعذر إرسال الطلب: ${msg}`);
+        if (msg.includes("نفدت") || msg.includes("المخزون") || msg.includes("غير متوفرة")) {
+          if (window.KK_DB && typeof window.KK_DB.syncProductsFromCloud === "function") {
+            window.KK_DB.syncProductsFromCloud(false).catch(() => {});
+          }
+        }
       }
     } finally {
       // Release submission lock

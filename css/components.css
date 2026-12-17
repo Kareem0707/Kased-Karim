@@ -243,6 +243,11 @@ html[dir="ltr"] .modal-close-btn {
 .stepper-btn:hover {
   background: var(--border-light);
 }
+.stepper-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  background: transparent;
+}
 .stepper-val {
   width: 44px;
   text-align: center;
@@ -523,6 +528,11 @@ html[dir="ltr"] .modal-close-btn {
 }
 .cart-qty-btn:hover {
   background: #E2E8F0;
+}
+.cart-qty-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  background: transparent;
 }
 .cart-qty-val {
   min-width: 28px;

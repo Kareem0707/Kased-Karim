@@ -24,7 +24,7 @@
   
   <link rel="stylesheet" href="css/style.css?v=13.0">
   <link rel="stylesheet" href="css/components.css?v=13.0">
-  <link rel="stylesheet" href="css/admin.css?v=14.0">
+  <link rel="stylesheet" href="css/admin.css?v=15.0">
 </head>
 <body class="admin-page-body">
 
@@ -33,15 +33,47 @@
     <div class="admin-auth-card">
       
       
-      <div id="adminAuthStep1">
+      <div id="adminAuthRoleChoice" style="display: block;">
         <div class="admin-auth-emblem">
           <i class="fas fa-shield-halved"></i>
         </div>
         <h2 class="admin-auth-title" id="adminAuthTitle">بوابة الإدارة التنفيذية</h2>
         <div class="admin-auth-subtitle">معرض قاصد كريم للإضاءة الفاخرة • الشيخ زايد</div>
+        <p class="admin-auth-desc" style="margin-bottom: 1.25rem;">
+          اختر نوع حسابك للمتابعة إلى لوحة التحكم:
+        </p>
+
+        <div class="admin-role-choice-grid">
+          <button type="button" id="btnChooseSuperAdmin" class="admin-role-choice-btn is-super" data-action="choose-super-admin-login">
+            <span class="admin-role-choice-icon"><i class="fas fa-crown" aria-hidden="true"></i></span>
+            <span class="admin-role-choice-text">
+              <strong>سوبر أدمن</strong>
+              <small>كلمة المرور الرئيسية + كود التحقق السداسي (2FA)</small>
+            </span>
+            <i class="fas fa-chevron-left admin-role-choice-arrow" aria-hidden="true"></i>
+          </button>
+
+          <button type="button" id="btnChooseSubAdmin" class="admin-role-choice-btn" data-action="choose-sub-admin-login">
+            <span class="admin-role-choice-icon"><i class="fas fa-user-gear" aria-hidden="true"></i></span>
+            <span class="admin-role-choice-text">
+              <strong>أدمن</strong>
+              <small>اسم المستخدم وكلمة المرور الخاصة بك</small>
+            </span>
+            <i class="fas fa-chevron-left admin-role-choice-arrow" aria-hidden="true"></i>
+          </button>
+        </div>
+      </div>
+
+      
+      <div id="adminAuthStep1" style="display: none;">
+        <div class="admin-auth-emblem">
+          <i class="fas fa-crown"></i>
+        </div>
+        <h2 class="admin-auth-title">دخول السوبر أدمن</h2>
+        <div class="admin-auth-subtitle">معرض قاصد كريم للإضاءة الفاخرة • الشيخ زايد</div>
         
         <p class="admin-auth-desc">
-          هذه الصفحة مخصصة لمديري المعرض ومحمية بالتحقق الثنائي (2FA). أدخل رمز المرور الرئيسي:
+          محمية بالتحقق الثنائي (2FA). أدخل رمز المرور الرئيسي لإرسال كود التحقق السداسي:
         </p>
 
         <form id="adminPinForm" method="post" autocomplete="off" novalidate>
@@ -63,6 +95,12 @@
             <span>التحقق وإرسال كود الأمان للجيميل</span>
           </button>
         </form>
+
+        <div style="margin-top: 1.1rem; text-align: center;">
+          <button type="button" class="btn-text-link" data-action="back-to-role-choice" style="color: #94A3B8; font-size: 0.82rem;">
+            <i class="fas fa-arrow-right"></i> <span>رجوع لاختيار نوع الحساب</span>
+          </button>
+        </div>
       </div>
 
       
@@ -118,10 +156,9 @@
           </button>
         </div>
 
-        <div style="margin-top: 1.25rem; padding-top: 1rem; border-top: 1px dashed rgba(148, 163, 184, 0.28); text-align: center;">
-          <button type="button" id="btnOpenSubAdminLogin" data-action="open-sub-admin-login" style="width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 0.55rem; background: rgba(255, 255, 255, 0.08); color: #F8FAFC; border: 1px solid rgba(197, 160, 89, 0.45); border-radius: 8px; padding: 0.72rem 1rem; font-size: 0.88rem; font-weight: 700; cursor: pointer; font-family: inherit;">
-            <i class="fas fa-user-gear" style="color: var(--accent);"></i>
-            <span>دخول أدمن فرعي (اسم مستخدم وكلمة مرور)</span>
+        <div style="margin-top: 0.9rem; text-align: center;">
+          <button type="button" class="btn-text-link" data-action="back-to-role-choice" style="color: #94A3B8; font-size: 0.8rem;">
+            <i class="fas fa-users-gear"></i> <span>تغيير نوع الحساب (سوبر أدمن / أدمن)</span>
           </button>
         </div>
       </div>
@@ -131,7 +168,7 @@
         <div class="admin-auth-emblem" style="color: var(--accent); border-color: rgba(197, 160, 89, 0.45); background: rgba(197, 160, 89, 0.12);">
           <i class="fas fa-user-lock"></i>
         </div>
-        <h2 class="admin-auth-title" style="color: #F8FAFC;">دخول الأدمن الفرعي</h2>
+        <h2 class="admin-auth-title" style="color: #F8FAFC;">دخول الأدمن</h2>
         <div class="admin-auth-subtitle" style="color: var(--accent);">الدخول حسب الصلاحيات الممنوحة من السوبر أدمن</div>
 
         <p class="admin-auth-desc" style="margin-bottom: 1rem; line-height: 1.6;">
@@ -164,12 +201,9 @@
           </button>
         </form>
 
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1.15rem; font-size: 0.82rem;">
-          <button type="button" class="btn-text-link" data-action="back-to-otp-step" style="color: var(--accent);">
-            <i class="fas fa-shield-halved"></i> <span>العودة لكود السوبر أدمن (2FA)</span>
-          </button>
-          <button type="button" class="btn-text-link" data-action="back-to-step1" style="color: #94A3B8;">
-            <i class="fas fa-arrow-right"></i> <span>البداية</span>
+        <div style="margin-top: 1.15rem; text-align: center;">
+          <button type="button" class="btn-text-link" data-action="back-to-role-choice" style="color: #94A3B8; font-size: 0.82rem;">
+            <i class="fas fa-arrow-right"></i> <span>رجوع لاختيار نوع الحساب</span>
           </button>
         </div>
       </div>
@@ -588,6 +622,16 @@
               
               <div class="form-group">
                 <label class="form-label">
+                  <i class="fas fa-boxes-stacked" style="color: var(--accent);"></i>
+                  <span>الكمية المتوفرة بالمخزون</span>
+                  <span class="required-tag">* (إجباري)</span>
+                </label>
+                <input type="number" name="adminUnitStock" id="adminUnitStock" class="form-input" min="0" step="1" value="1" placeholder="مثال: 10 (أو 0 للنفاد)" required>
+              </div>
+
+              
+              <div class="form-group">
+                <label class="form-label">
                   <span>فترة الضمان المعتمد</span>
                   <span class="optional-tag">(اختياري)</span>
                 </label>
@@ -662,6 +706,10 @@
                   <input type="checkbox" name="adminIsBestSeller" style="width: 18px; height: 18px; accent-color: var(--accent);">
                   <span>إضافة لشارة "الأكثر طلباً"</span>
                 </label>
+                <label style="display: flex; align-items: center; gap: 0.5rem; font-size: 0.88rem; font-weight: 700; cursor: pointer;">
+                  <input type="checkbox" name="adminIsHidden" style="width: 18px; height: 18px; accent-color: #64748B;">
+                  <span style="color: #475569;"><i class="fas fa-eye-slash" style="margin-left: 0.25rem;"></i>إخفاء المنتج عن العملاء مؤقتاً</span>
+                </label>
               </div>
             </div>
 
@@ -704,12 +752,20 @@
               <option value="all">جميع التصنيفات</option>
             </select>
 
+            <select id="inventoryVisibilityFilter" class="custom-select" style="padding: 0.48rem 0.8rem; font-size: 0.82rem; min-width: 155px;">
+              <option value="all">كل حالات الظهور</option>
+              <option value="visible">الظاهرة للعملاء فقط</option>
+              <option value="hidden">المخفية عن العملاء فقط</option>
+            </select>
+
             <select id="inventorySortFilter" class="custom-select" style="padding: 0.48rem 0.8rem; font-size: 0.82rem; min-width: 165px;">
               <option value="default">الترتيب الافتراضي</option>
               <option value="sales_desc">الأكثر مبيعاً (الكمية)</option>
               <option value="revenue_desc">الأعلى عائداً (ج.م)</option>
               <option value="price_desc">السعر: الأعلى أولاً</option>
               <option value="price_asc">السعر: الأقل أولاً</option>
+              <option value="stock_asc">المخزون: الأقل أولاً</option>
+              <option value="stock_desc">المخزون: الأعلى أولاً</option>
               <option value="name_asc">الاسم (أ - ي)</option>
             </select>
 
@@ -725,6 +781,7 @@
                   <th>صورة القطعة</th>
                   <th>اسم الوحدة والمواصفات</th>
                   <th>السعر</th>
+                  <th>المخزون المتاح</th>
                   <th>إجمالي المبيعات</th>
                   <th>إجراءات التحكم</th>
                 </tr>
@@ -818,7 +875,7 @@
                   <h4>التسعير والخصومات والشارات الترويجية</h4>
                 </div>
 
-                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1.25rem;">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 1.25rem;">
                   <div class="form-group">
                     <label class="form-label">
                       <span>السعر الفعلي الحالي (ج.م)</span>
@@ -833,6 +890,14 @@
                       <span class="optional-tag">(اختياري)</span>
                     </label>
                     <input type="number" id="editProductOriginalPrice" class="form-input" min="0" placeholder="مثال: 40000" >
+                  </div>
+
+                  <div class="form-group">
+                    <label class="form-label">
+                      <span>الكمية بالمخزون</span>
+                      <span class="required-tag">* (إجباري)</span>
+                    </label>
+                    <input type="number" id="editProductStock" class="form-input" min="0" step="1" placeholder="مثال: 5 (أو 0 للنفاد)" required >
                   </div>
 
                   <div class="form-group">
@@ -857,6 +922,10 @@
                   <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.88rem; font-weight: 700;">
                     <input type="checkbox" id="editProductIsBestSeller"  style="width: 18px; height: 18px; accent-color: var(--accent);">
                     <span style="color: #DC2626;">شارة "الأكثر طلباً" (BEST SELLER)</span>
+                  </label>
+                  <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.88rem; font-weight: 700;">
+                    <input type="checkbox" id="editProductIsHidden" style="width: 18px; height: 18px; accent-color: #64748B;">
+                    <span style="color: #475569;"><i class="fas fa-eye-slash" style="margin-left: 0.25rem;"></i>إخفاء المنتج عن العملاء (يظهر للأدمن فقط)</span>
                   </label>
                 </div>
               </div>
@@ -1887,7 +1956,7 @@
   
   <script src="js/i18n.js?v=22.0" defer></script>
   <script src="js/data.js?v=22.0" defer></script>
-  <script src="js/db.js?v=25.0" defer></script>
-  <script src="js/admin.js?v=25.0" defer></script>
+  <script src="js/db.js?v=27.0" defer></script>
+  <script src="js/admin.js?v=29.0" defer></script>
 </body>
 </html>

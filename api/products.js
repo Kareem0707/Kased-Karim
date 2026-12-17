@@ -1105,6 +1105,7 @@ async function productsHandler(req, res, { requestId, safeBody } = {}) {
 
       if (body.active !== undefined) {
         patchData.active = Boolean(body.active);
+        patchData.status = patchData.active ? "active" : "draft";
       }
 
       if (body.featured !== undefined) {

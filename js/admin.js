@@ -511,6 +511,9 @@ function unhideAdminDashboard(user) {
   // NOW and ONLY NOW, trigger authenticated data sync and renders:
   if (window.KK_DB) {
     window.KK_DB.syncFromCloud(false);
+    if (typeof window.KK_DB.syncProductsFromCloud === "function") {
+      window.KK_DB.syncProductsFromCloud(false);
+    }
   }
   updateAdminHeaderBadge();
   if (hasCurrentUserPerm("overview")) renderAdminOverview();
@@ -553,7 +556,7 @@ function lockAdminGate() {
     gateEl.style.display = "flex";
   }
 
-  backToStep1();
+  backToRoleChoice();
   cleanupAdminDomOnLogout();
 }
 
@@ -900,9 +903,39 @@ function resendAdminOtp() {
   backToStep1();
 }
 
+function backToRoleChoice() {
+  if (otpTimerInterval) clearInterval(otpTimerInterval);
+  activeAdminChallengeId = null;
+
+  const roleStep = document.getElementById("adminAuthRoleChoice");
+  const step1 = document.getElementById("adminAuthStep1");
+  const step2 = document.getElementById("adminAuthStep2");
+  const subStep = document.getElementById("adminAuthStepSubAdmin");
+  if (roleStep) roleStep.style.display = "block";
+  if (step1) step1.style.display = "none";
+  if (step2) step2.style.display = "none";
+  if (subStep) subStep.style.display = "none";
+
+  ["adminPinError", "adminOtpError", "subAdminLoginError"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = "none";
+  });
+  ["adminPinInput", "subAdminUsernameInput", "subAdminPasswordInput"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  });
+}
+
+function openSuperAdminLoginStep() {
+  backToStep1();
+}
+
 function backToStep1() {
   if (otpTimerInterval) clearInterval(otpTimerInterval);
   activeAdminChallengeId = null;
+
+  const roleStep = document.getElementById("adminAuthRoleChoice");
+  if (roleStep) roleStep.style.display = "none";
 
   const subStep = document.getElementById("adminAuthStepSubAdmin");
   if (subStep) subStep.style.display = "none";
@@ -912,10 +945,13 @@ function backToStep1() {
   if (step1) step1.style.display = "block";
   if (step2) step2.style.display = "none";
 
+  const pinErr = document.getElementById("adminPinError");
+  if (pinErr) pinErr.style.display = "none";
+
   const pinInput = document.getElementById("adminPinInput");
   if (pinInput) {
     pinInput.value = "";
-    pinInput.focus();
+    setTimeout(() => pinInput.focus(), 60);
   }
 }
 
@@ -2189,9 +2225,22 @@ function initAdminEventDelegation() {
         break;
       }
 
+      case "choose-super-admin-login": {
+        e.preventDefault();
+        openSuperAdminLoginStep();
+        break;
+      }
+
+      case "choose-sub-admin-login":
       case "open-sub-admin-login": {
         e.preventDefault();
         openSubAdminLoginStep();
+        break;
+      }
+
+      case "back-to-role-choice": {
+        e.preventDefault();
+        backToRoleChoice();
         break;
       }
 
@@ -2618,6 +2667,23 @@ function initAdminEventDelegation() {
         break;
       }
 
+      case "save-product-stock": {
+        const prodId = trigger.dataset.productId;
+        if (prodId && typeof saveInlineProductStock === "function") {
+          saveInlineProductStock(prodId, trigger);
+        }
+        break;
+      }
+
+      case "toggle-product-visibility": {
+        const prodId = trigger.dataset.productId;
+        const nextActive = trigger.dataset.nextActive === "1";
+        if (prodId && typeof toggleProductVisibility === "function") {
+          toggleProductVisibility(prodId, nextActive, trigger);
+        }
+        break;
+      }
+
       case "delete-product": {
         const prodId = trigger.dataset.productId;
         const fn = (typeof window !== "undefined" && window.deleteProduct) || (typeof deleteProduct === "function" ? deleteProduct : null);
@@ -2857,9 +2923,11 @@ function populateInventoryCategoryFilter() {
 function resetInventoryFilters() {
   const searchEl = document.getElementById("inventorySearchInput");
   const catEl = document.getElementById("inventoryCategoryFilter");
+  const visEl = document.getElementById("inventoryVisibilityFilter");
   const sortEl = document.getElementById("inventorySortFilter");
   if (searchEl) searchEl.value = "";
   if (catEl) catEl.value = "all";
+  if (visEl) visEl.value = "all";
   if (sortEl) sortEl.value = "default";
   renderAdminInventory();
 }
@@ -2874,6 +2942,7 @@ function renderAdminInventory() {
 
   const searchQuery = (document.getElementById("inventorySearchInput")?.value || "").trim().toLowerCase();
   const categoryFilter = document.getElementById("inventoryCategoryFilter")?.value || "all";
+  const visibilityFilter = document.getElementById("inventoryVisibilityFilter")?.value || "all";
   const sortFilter = document.getElementById("inventorySortFilter")?.value || "default";
 
   const allOrders = window.KK_DB.getOrders() || [];
@@ -2904,6 +2973,12 @@ function renderAdminInventory() {
     products = products.filter(item => String(item.category || "") === categoryFilter);
   }
 
+  if (visibilityFilter === "visible") {
+    products = products.filter(item => item.active !== false && item.active !== 0 && item.hidden !== true);
+  } else if (visibilityFilter === "hidden") {
+    products = products.filter(item => item.active === false || item.active === 0 || item.hidden === true);
+  }
+
   if (searchQuery) {
     products = products.filter(item => {
       const hay = `${item.name || ""} ${item.enName || ""} ${item.categoryName || ""} ${item.style || ""} ${item.warranty || ""} ${item.id || ""} ${item.sku || ""}`.toLowerCase();
@@ -2919,22 +2994,28 @@ function renderAdminInventory() {
     products.sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0));
   } else if (sortFilter === "price_asc") {
     products.sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
+  } else if (sortFilter === "stock_asc") {
+    products.sort((a, b) => (parseInt(a.stock ?? 0, 10) || 0) - (parseInt(b.stock ?? 0, 10) || 0));
+  } else if (sortFilter === "stock_desc") {
+    products.sort((a, b) => (parseInt(b.stock ?? 0, 10) || 0) - (parseInt(a.stock ?? 0, 10) || 0));
   } else if (sortFilter === "name_asc") {
     products.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "ar"));
   }
 
-  const isFiltered = Boolean(searchQuery || categoryFilter !== "all" || sortFilter !== "default");
+  const hiddenCount = allProducts.filter(item => item && (item.active === false || item.active === 0 || item.hidden === true)).length;
+  const hiddenSuffix = hiddenCount > 0 ? ` (${formatSafeInt(hiddenCount)} مخفية)` : "";
+  const isFiltered = Boolean(searchQuery || categoryFilter !== "all" || visibilityFilter !== "all" || sortFilter !== "default");
   const summaryEl = document.getElementById("inventorySummaryText");
   if (summaryEl) {
     summaryEl.textContent = isFiltered
-      ? `نتائج البحث: ${formatSafeInt(products.length)} من ${formatSafeInt(allProducts.length)} وحدة`
-      : `إجمالي الوحدات: ${formatSafeInt(allProducts.length)} وحدة`;
+      ? `نتائج البحث: ${formatSafeInt(products.length)} من ${formatSafeInt(allProducts.length)} وحدة${hiddenSuffix}`
+      : `إجمالي الوحدات: ${formatSafeInt(allProducts.length)} وحدة${hiddenSuffix}`;
   }
 
   if (!products || products.length === 0) {
     const emptyRow = createSafeEl("tr", {}, [
       createSafeEl("td", {
-        colspan: "5",
+        colspan: "6",
         style: "text-align:center; padding: 2rem; color: var(--text-muted);",
         textContent: isFiltered ? "لا توجد وحدات مطابقة لمعايير البحث أو الفلتر المحدد" : "لا توجد منتجات مسجلة في المتجر حالياً"
       })
@@ -2949,6 +3030,30 @@ function renderAdminInventory() {
   products.forEach(item => {
     const unitsSold = formatSafeInt(item._realSalesCount, 0);
     const totalRev = Number(item._realRevenue) || 0;
+    const rawStock = (item.stock !== undefined && item.stock !== null) ? parseInt(item.stock, 10) : 0;
+    const stockVal = Number.isFinite(rawStock) && rawStock >= 0 ? rawStock : 0;
+    const stockColor = stockVal === 0 ? "#B91C1C" : (stockVal <= 3 ? "#B45309" : "#047857");
+    const stockBg = stockVal === 0 ? "rgba(185,28,28,0.1)" : (stockVal <= 3 ? "rgba(180,83,9,0.12)" : "rgba(4,120,87,0.1)");
+    const stockStatusLabel = stockVal === 0 ? "نفد المخزون" : (stockVal <= 3 ? "مخزون منخفض" : "متوفر");
+
+    const stockInput = createSafeEl("input", {
+      type: "number",
+      min: "0",
+      max: "1000000",
+      step: "1",
+      value: String(stockVal),
+      class: "admin-stock-input",
+      dataset: { stockInputFor: String(item.id) },
+      "aria-label": `كمية مخزون ${item.name || ""}`,
+      style: "width: 70px; padding: 0.3rem 0.45rem; border: 1px solid var(--border-light); border-radius: 6px; font-weight: 700; font-size: 0.85rem; text-align: center; font-family: inherit;"
+    });
+    stockInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        const saveBtn = stockInput.parentElement?.querySelector('[data-action="save-product-stock"]');
+        saveInlineProductStock(String(item.id), saveBtn || null);
+      }
+    });
 
     const thumbImg = createSafeEl("img", {
       class: "seller-thumb",
@@ -2956,21 +3061,63 @@ function renderAdminInventory() {
     });
     setSafeImageWithFallback(thumbImg, item.image);
 
-    const row = createSafeEl("tr", {}, [
+    const isHidden = item.active === false || item.active === 0 || item.hidden === true;
+    const row = createSafeEl("tr", isHidden ? { style: "background: #F8FAFC; opacity: 0.78;" } : {}, [
       createSafeEl("td", { style: "width: 60px;" }, [thumbImg]),
       createSafeEl("td", {}, [
-        createSafeEl("div", { style: "font-weight: 700; color: var(--text-main);", textContent: String(item.name || "") }),
+        createSafeEl("div", { style: "display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;" }, [
+          createSafeEl("span", { style: "font-weight: 700; color: var(--text-main);", textContent: String(item.name || "") }),
+          ...(isHidden ? [createSafeEl("span", {
+            style: "display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.7rem; font-weight: 800; background: #E2E8F0; color: #334155;",
+            title: "هذا المنتج مخفي ولا يظهر للعملاء في المتجر"
+          }, [
+            createSafeEl("i", { class: "fas fa-eye-slash", "aria-hidden": "true" }),
+            document.createTextNode(" مخفي عن العملاء")
+          ])] : [])
+        ]),
         createSafeEl("div", { style: "font-size: 0.75rem; color: var(--text-muted);", textContent: `${item.categoryName || ""} • ضمان ${item.warranty || '5 سنوات'}` })
       ]),
       createSafeEl("td", {}, [
         createSafeEl("span", { style: "font-weight: 700;", textContent: `${formatSafeMoney(item.price)} ج.م` })
       ]),
       createSafeEl("td", {}, [
+        createSafeEl("div", { style: "display: flex; align-items: center; gap: 0.35rem; flex-wrap: nowrap;" }, [
+          stockInput,
+          createSafeEl("button", {
+            type: "button",
+            class: "action-btn-sm",
+            dataset: { action: "save-product-stock", productId: String(item.id) },
+            title: "حفظ كمية المخزون",
+            "aria-label": "حفظ كمية المخزون",
+            style: "padding: 0.3rem 0.55rem; border-radius: 6px; border: 1px solid rgba(4,120,87,0.3); background: rgba(4,120,87,0.08); color: #047857; font-weight: 700; font-size: 0.78rem; cursor: pointer; display: inline-flex; align-items: center; gap: 0.25rem;"
+          }, [
+            createSafeEl("i", { class: "fas fa-check", "aria-hidden": "true" }),
+            document.createTextNode(" حفظ")
+          ])
+        ]),
+        createSafeEl("span", {
+          style: `display: inline-block; margin-top: 0.25rem; padding: 0.1rem 0.45rem; border-radius: 999px; font-size: 0.7rem; font-weight: 700; color: ${stockColor}; background: ${stockBg};`,
+          textContent: stockStatusLabel
+        })
+      ]),
+      createSafeEl("td", {}, [
         createSafeEl("div", { style: "font-weight: 800; color: #10B981; font-size: 0.92rem;", textContent: `${formatSafeMoney(totalRev)} ج.م` }),
         createSafeEl("span", { class: "sales-badge", style: "margin-top: 0.2rem; display: inline-block;", textContent: `${unitsSold} وحدة مباعة` })
       ]),
       createSafeEl("td", {}, [
-        createSafeEl("div", { style: "display: flex; gap: 0.45rem; align-items: center; justify-content: flex-end;" }, [
+        createSafeEl("div", { style: "display: flex; gap: 0.4rem; align-items: center; justify-content: flex-end; flex-wrap: nowrap;" }, [
+          createSafeEl("button", {
+            type: "button",
+            class: "action-btn-sm",
+            style: isHidden
+              ? "color: #047857; background: rgba(4,120,87,0.08); border: 1px solid rgba(4,120,87,0.28); border-radius: 6px; padding: 0.35rem 0.65rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 0.3rem;"
+              : "color: #475569; background: rgba(71,85,105,0.08); border: 1px solid rgba(71,85,105,0.25); border-radius: 6px; padding: 0.35rem 0.65rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 0.3rem;",
+            dataset: { action: "toggle-product-visibility", productId: String(item.id), nextActive: isHidden ? "1" : "0" },
+            title: isHidden ? "إظهار المنتج للعملاء في المتجر" : "إخفاء المنتج عن العملاء (يبقى ظاهراً للأدمن)"
+          }, [
+            createSafeEl("i", { class: isHidden ? "fas fa-eye" : "fas fa-eye-slash", "aria-hidden": "true" }),
+            document.createTextNode(isHidden ? " إظهار" : " إخفاء")
+          ]),
           createSafeEl("button", {
             type: "button",
             class: "action-btn-sm",
@@ -3001,6 +3148,83 @@ function renderAdminInventory() {
   safeClearContainer(container);
   container.appendChild(frag);
 }
+async function saveInlineProductStock(productId, triggerBtn = null) {
+  if (!window.KK_DB || !productId) return;
+  const escapedId = (typeof CSS !== "undefined" && typeof CSS.escape === "function")
+    ? CSS.escape(String(productId))
+    : String(productId).replace(/["\\]/g, "\\$&");
+  const input = document.querySelector(`input.admin-stock-input[data-stock-input-for="${escapedId}"]`);
+  if (!input) return;
+
+  const rawVal = String(input.value ?? "").trim();
+  const parsed = Number(rawVal);
+  if (rawVal === "" || !Number.isInteger(parsed) || parsed < 0 || parsed > 1000000) {
+    showToast("⚠️ يرجى إدخال رقم صحيح غير سالب للمخزون (0 فأكثر).");
+    input.focus();
+    return;
+  }
+
+  let origNodes = [];
+  if (triggerBtn) {
+    origNodes = Array.from(triggerBtn.childNodes).map(n => n.cloneNode(true));
+    triggerBtn.disabled = true;
+    safeClearContainer(triggerBtn);
+    triggerBtn.appendChild(createSafeEl("i", { class: "fas fa-spinner fa-spin", "aria-hidden": "true" }));
+  }
+
+  try {
+    const res = await window.KK_DB.updateProductStock(productId, parsed);
+    if (res && res.success) {
+      showToast(`✅ تم تحديث المخزون إلى ${parsed} قطعة ومزامنته مع المتجر.`);
+      renderAdminInventory();
+    } else {
+      showToast(`⚠️ ${(res && res.error) || "تعذر تحديث المخزون"}`);
+      renderAdminInventory();
+    }
+  } catch (err) {
+    showToast("⚠️ حدث خطأ أثناء تحديث المخزون");
+  } finally {
+    if (triggerBtn && triggerBtn.isConnected) {
+      triggerBtn.disabled = false;
+      safeClearContainer(triggerBtn);
+      origNodes.forEach(n => triggerBtn.appendChild(n));
+    }
+  }
+}
+
+async function toggleProductVisibility(productId, nextActive, triggerBtn = null) {
+  if (!window.KK_DB || !productId || typeof window.KK_DB.setProductVisibility !== "function") return;
+  const shouldShow = Boolean(nextActive);
+
+  let origNodes = [];
+  if (triggerBtn) {
+    origNodes = Array.from(triggerBtn.childNodes).map(n => n.cloneNode(true));
+    triggerBtn.disabled = true;
+    safeClearContainer(triggerBtn);
+    triggerBtn.appendChild(createSafeEl("i", { class: "fas fa-spinner fa-spin", "aria-hidden": "true" }));
+  }
+
+  try {
+    const res = await window.KK_DB.setProductVisibility(productId, shouldShow);
+    if (res && res.success) {
+      showToast(shouldShow
+        ? "✅ تم إظهار المنتج للعملاء في المتجر بنجاح."
+        : "👁️ تم إخفاء المنتج عن العملاء (يبقى ظاهراً لك في لوحة الأدمن فقط).");
+      renderAdminInventory();
+    } else {
+      showToast(`⚠️ ${(res && res.error) || "تعذر تغيير حالة ظهور المنتج"}`);
+    }
+  } catch (err) {
+    showToast("⚠️ حدث خطأ أثناء تحديث حالة ظهور المنتج");
+  } finally {
+    if (triggerBtn && triggerBtn.isConnected) {
+      triggerBtn.disabled = false;
+      safeClearContainer(triggerBtn);
+      origNodes.forEach(n => triggerBtn.appendChild(n));
+    }
+  }
+}
+
 async function deleteProduct(productId) {
   if (!confirm("هل أنت متأكد من طلب حذف هذه القطعة؟\n\nسيقوم الخادم أولاً بفحص الارتباطات (الطلبات، المبيعات، المخزون، قوائم الأسعار، التقييمات) ورفض الحذف إذا وجدت أي ارتباطات، وإذا لم توجد ارتباطات سيتم تنفيذ حذف لطيف (Soft Delete) مع تسجيل التاريخ والمستخدم في قاعدة البيانات.")) return;
   if (window.KK_DB) {
@@ -3060,6 +3284,8 @@ function openProductEditorPage(productId) {
   setVal("editProductStyle", product.style);
   setVal("editProductPrice", product.price || 0);
   setVal("editProductOriginalPrice", product.originalPrice || "");
+  const initStock = (product.stock !== undefined && product.stock !== null) ? parseInt(product.stock, 10) : 0;
+  setVal("editProductStock", Number.isFinite(initStock) && initStock >= 0 ? initStock : 0);
   setVal("editProductWarranty", product.warranty || "5 سنوات ضمان معتمد");
   setVal("editProductDescription", product.description || "");
 
@@ -3071,6 +3297,7 @@ function openProductEditorPage(productId) {
   setChk("editProductIsNew", product.isNew);
   setChk("editProductIsExclusive", product.isExclusive);
   setChk("editProductIsBestSeller", product.isBestSeller);
+  setChk("editProductIsHidden", product.active === false || product.active === 0 || product.hidden === true);
 
   // Specifications
   const specs = product.specs || {};
@@ -3242,6 +3469,27 @@ function updateLiveEditorPreview() {
         textContent: "الأكثر طلباً"
       }));
     }
+    if (document.getElementById("editProductIsHidden")?.checked) {
+      badgesWrap.appendChild(createSafeEl("span", {
+        style: "background: #334155; color: #fff; padding: 0.2rem 0.6rem; border-radius: 4px; font-size: 0.72rem; font-weight: 800;",
+        textContent: "مخفي عن العملاء"
+      }));
+    }
+    const previewStockRaw = document.getElementById("editProductStock")?.value?.trim();
+    const previewStock = previewStockRaw === "" ? null : parseInt(previewStockRaw, 10);
+    if (previewStock !== null && Number.isFinite(previewStock)) {
+      if (previewStock <= 0) {
+        badgesWrap.appendChild(createSafeEl("span", {
+          style: "background: #B91C1C; color: #fff; padding: 0.2rem 0.6rem; border-radius: 4px; font-size: 0.72rem; font-weight: 800;",
+          textContent: "غير متوفر (0)"
+        }));
+      } else {
+        badgesWrap.appendChild(createSafeEl("span", {
+          style: `background: ${previewStock <= 3 ? "#D97706" : "#047857"}; color: #fff; padding: 0.2rem 0.6rem; border-radius: 4px; font-size: 0.72rem; font-weight: 800;`,
+          textContent: `المخزون: ${previewStock} قطعة`
+        }));
+      }
+    }
   }
 }
 
@@ -3257,6 +3505,14 @@ async function handleEditProductSubmit(e) {
   const price = parseFloat(document.getElementById("editProductPrice")?.value) || 0;
   const originalPriceVal = document.getElementById("editProductOriginalPrice")?.value?.trim();
   const originalPrice = originalPriceVal ? parseFloat(originalPriceVal) : null;
+  const stockRaw = document.getElementById("editProductStock")?.value?.trim() ?? "";
+  const stockNum = Number(stockRaw);
+  if (stockRaw === "" || !Number.isInteger(stockNum) || stockNum < 0 || stockNum > 1000000) {
+    showToast("⚠️ يرجى إدخال كمية مخزون صحيحة (0 أو رقم صحيح موجب)");
+    document.getElementById("editProductStock")?.focus();
+    return;
+  }
+  const stock = stockNum;
   const warranty = document.getElementById("editProductWarranty")?.value?.trim() || "5 سنوات ضمان معتمد";
   const image = document.getElementById("editProductImageUrl")?.value?.trim() || "https://images.unsplash.com/photo-1543198126-a8ad8e47fb22?auto=format&fit=crop&w=800&q=80";
   const secondaryImage = document.getElementById("editProductSecondaryImageUrl")?.value?.trim();
@@ -3281,6 +3537,8 @@ async function handleEditProductSubmit(e) {
     style,
     price,
     originalPrice,
+    stock,
+    inStock: stock > 0,
     warranty,
     image,
     secondaryImage,
@@ -3288,6 +3546,7 @@ async function handleEditProductSubmit(e) {
     isNew: !!document.getElementById("editProductIsNew")?.checked,
     isExclusive: !!document.getElementById("editProductIsExclusive")?.checked,
     isBestSeller: !!document.getElementById("editProductIsBestSeller")?.checked,
+    active: !document.getElementById("editProductIsHidden")?.checked,
     specs: {
       dimensions: document.getElementById("editProductDimensions")?.value?.trim() || "",
       material: document.getElementById("editProductMaterial")?.value?.trim() || "",
@@ -3670,6 +3929,15 @@ function handleAdminAddProductForm(e) {
     ? parseFloat(form.adminUnitOldPrice.value)
     : null;
 
+  const stockRaw = form.adminUnitStock ? String(form.adminUnitStock.value ?? "").trim() : "1";
+  const stockNum = Number(stockRaw);
+  if (stockRaw === "" || !Number.isInteger(stockNum) || stockNum < 0 || stockNum > 1000000) {
+    showToast("⚠️ كمية المخزون إجبارية ويجب أن تكون رقماً صحيحاً (0 أو أكثر)");
+    if (form.adminUnitStock) form.adminUnitStock.focus();
+    return;
+  }
+  const unitStock = stockNum;
+
   const warranty = form.adminUnitWarranty ? form.adminUnitWarranty.value.trim() : "";
   const secImgInput = document.getElementById("adminUnitImage2Final");
   const secondaryImage = secImgInput ? secImgInput.value.trim() : "";
@@ -3678,6 +3946,7 @@ function handleAdminAddProductForm(e) {
   const isNew = form.adminIsNew ? form.adminIsNew.checked : true;
   const isExclusive = form.adminIsExclusive ? form.adminIsExclusive.checked : false;
   const isBestSeller = form.adminIsBestSeller ? form.adminIsBestSeller.checked : false;
+  const isHidden = form.adminIsHidden ? form.adminIsHidden.checked : false;
 
   const dimensions = form.adminUnitDimensions ? form.adminUnitDimensions.value.trim() : "";
   const material = form.adminUnitMaterial ? form.adminUnitMaterial.value.trim() : "";
@@ -3693,6 +3962,8 @@ function handleAdminAddProductForm(e) {
     style: style,
     price: unitPrice,
     originalPrice: originalPrice,
+    stock: unitStock,
+    inStock: unitStock > 0,
     warranty: warranty,
     image: unitImage,
     secondaryImage: secondaryImage,
@@ -3700,6 +3971,7 @@ function handleAdminAddProductForm(e) {
     isNew: isNew,
     isExclusive: isExclusive,
     isBestSeller: isBestSeller,
+    active: !isHidden,
     specs: {
       dimensions: dimensions,
       material: material,
@@ -4171,6 +4443,9 @@ function setupAdminListeners() {
 
   const invCat = document.getElementById("inventoryCategoryFilter");
   if (invCat) invCat.addEventListener("change", renderAdminInventory);
+
+  const invVis = document.getElementById("inventoryVisibilityFilter");
+  if (invVis) invVis.addEventListener("change", renderAdminInventory);
 
   const invSort = document.getElementById("inventorySortFilter");
   if (invSort) invSort.addEventListener("change", renderAdminInventory);
@@ -5892,6 +6167,8 @@ async function renderAdminAuditLogs() {
     category_delete_blocked: "رفض حذف قسم (حماية طبقة 1)",
     category_restored: "استرجاع قسم محذوف",
     stock_updated: "تعديل المخزون",
+    product_hidden: "إخفاء منتج عن العملاء",
+    product_shown: "إظهار منتج للعملاء",
     delivery_areas_updated: "تحديث لوائح التوصيل",
     review_submitted: "استلام تقييم عميل",
     review_moderated: "مراجعة تقييم",
@@ -6556,9 +6833,14 @@ window.exportAdminGoogleUsersCSV = exportAdminGoogleUsersCSV;
 // SUB-ADMIN LOGIN & SUPER ADMIN ACCOUNTS / PERMISSIONS MANAGEMENT
 // =============================================================================
 function openSubAdminLoginStep() {
+  if (otpTimerInterval) clearInterval(otpTimerInterval);
+  const roleStep = document.getElementById("adminAuthRoleChoice");
+  const step1 = document.getElementById("adminAuthStep1");
   const step2 = document.getElementById("adminAuthStep2");
   const subStep = document.getElementById("adminAuthStepSubAdmin");
   const errEl = document.getElementById("subAdminLoginError");
+  if (roleStep) roleStep.style.display = "none";
+  if (step1) step1.style.display = "none";
   if (step2) step2.style.display = "none";
   if (subStep) subStep.style.display = "block";
   if (errEl) errEl.style.display = "none";
@@ -6600,15 +6882,6 @@ async function handleSubAdminLoginSubmit(e) {
     return;
   }
 
-  if (!activeAdminChallengeId) {
-    if (errorEl) {
-      if (errorTextEl) errorTextEl.textContent = "انتهت مهلة بوابة الدخول الأولى. يرجى إدخال رمز المرور الرئيسي مجدداً.";
-      errorEl.style.display = "flex";
-    }
-    backToStep1();
-    return;
-  }
-
   isSubmittingSubAdminLogin = true;
   if (submitBtn) submitBtn.disabled = true;
 
@@ -6624,7 +6897,7 @@ async function handleSubAdminLoginSubmit(e) {
         action: "sub_admin_login",
         username,
         password,
-        challengeId: activeAdminChallengeId,
+        ...(activeAdminChallengeId ? { challengeId: activeAdminChallengeId } : {}),
         rememberDevice: document.getElementById("subAdminRememberDevice")?.checked !== false
       })
     });

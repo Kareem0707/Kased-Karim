@@ -274,19 +274,10 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
       }
 
       // =======================================================================
-      // STEP 2B: SUB-ADMIN LOGIN (AFTER PASSING STEP 1 MAIN GATE PASSWORD)
+      // DIRECT SUB-ADMIN LOGIN (USERNAME + PASSWORD)
       // =======================================================================
       if (body.action === "sub_admin_login") {
         const rawChallengeId = typeof body.challengeId === "string" ? body.challengeId.trim() : "";
-        const gateCheck = await verifyStep1ChallengeGate(rawChallengeId, clientIp);
-        if (!gateCheck.valid) {
-          return res.status(401).json({
-            success: false,
-            error: gateCheck.error === "expired"
-              ? "انتهت مهلة بوابة الدخول الأولى. يرجى إدخال رمز المرور الرئيسي مجدداً."
-              : "يرجى إدخال رمز المرور الرئيسي أولاً قبل تسجيل دخول الأدمن الفرعي."
-          });
-        }
 
         const normUsername = normalizeSubAdminUsername(body.username);
         const rawSubPass = typeof body.password === "string" ? body.password.normalize("NFKC").trim() : "";
@@ -320,8 +311,10 @@ async function authHandler(req, res, { requestId, safeBody } = {}) {
           });
         }
 
-        // Burn Step 1 challenge and issue scoped sub-admin session JWT (+ optional 30d device cookie)
-        await burnChallenge(rawChallengeId);
+        // Burn optional Step 1 challenge if provided and issue scoped sub-admin session JWT (+ optional 30d device cookie)
+        if (rawChallengeId) {
+          await burnChallenge(rawChallengeId).catch(() => {});
+        }
         await resetDistributedRateLimit(clientIp, "admin_login_ip");
 
         const perms = sanitizeAdminPermissions(subAdmin.permissions);

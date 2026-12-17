@@ -586,17 +586,27 @@ class KasedKarimDB {
 
     try {
       const t = Date.now();
-      const res = await safeApiFetch(`/api/products?t=${t}&page=1&limit=50`, {
+      let useAdminAll = typeof this.isAdminUser === "function" && this.isAdminUser();
+      let res = await safeApiFetch(`/api/products?t=${t}&page=1&limit=50${useAdminAll ? "&all=1" : ""}`, {
         cache: "no-store",
         timeout: 8000
       });
 
-      if (res.ok && res.data && res.data.success && Array.isArray(res.data.products) && res.data.products.length > 0) {
+      // Fallback to public catalog if admin token is stale/expired
+      if (useAdminAll && res && res.status === 401) {
+        useAdminAll = false;
+        res = await safeApiFetch(`/api/products?t=${t}&page=1&limit=50`, {
+          cache: "no-store",
+          timeout: 8000
+        });
+      }
+
+      if (res.ok && res.data && res.data.success && Array.isArray(res.data.products) && (res.data.products.length > 0 || Number(res.data.total) === 0)) {
         let allFetchedProducts = [...res.data.products];
         const totalPages = Number(res.data.totalPages) || 1;
         if (totalPages > 1) {
           for (let page = 2; page <= totalPages; page++) {
-            const pageRes = await safeApiFetch(`/api/products?t=${t}&page=${page}&limit=50`, {
+            const pageRes = await safeApiFetch(`/api/products?t=${t}&page=${page}&limit=50${useAdminAll ? "&all=1" : ""}`, {
               cache: "no-store",
               timeout: 8000
             });
@@ -755,6 +765,9 @@ class KasedKarimDB {
   async sendProductToCloud(product, isUpdate = false) {
     if (!product || !product.id) return false;
 
+    const parsedStock = parseInt(product.stock ?? (product.inStock === false ? 0 : 10), 10);
+    const safeStock = Number.isInteger(parsedStock) && parsedStock >= 0 ? parsedStock : 0;
+
     const safeProduct = {
       id: String(product.id),
       name: String(product.name || "").trim(),
@@ -765,8 +778,9 @@ class KasedKarimDB {
       price: parseFloat(product.price) || 0,
       originalPrice: product.originalPrice ? parseFloat(product.originalPrice) : null,
       warranty: String(product.warranty || ""),
-      stock: Math.max(0, parseInt(product.stock ?? (product.inStock === false ? 0 : 10), 10) || 0),
-      inStock: product.inStock !== false,
+      stock: safeStock,
+      inStock: safeStock > 0,
+      active: product.active !== false && product.active !== 0 && product.hidden !== true,
       image: String(product.image || ""),
       secondaryImage: String(product.secondaryImage || ""),
       description: String(product.description || ""),
@@ -851,8 +865,15 @@ class KasedKarimDB {
       // Ensure stock attributes
       list.forEach(p => {
         if (p) {
-          if (p.stock === undefined) p.stock = 12;
-          p.inStock = p.stock > 0 && p.inStock !== false;
+          if (p.stock === undefined || p.stock === null || p.stock === "") {
+            p.stock = p.inStock === false ? 0 : 12;
+          } else {
+            const parsed = parseInt(p.stock, 10);
+            p.stock = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+          }
+          p.inStock = p.stock > 0;
+          p.active = p.active !== false && p.active !== 0 && p.hidden !== true && p.status !== "archived";
+          p.hidden = !p.active;
         }
       });
 
@@ -860,6 +881,10 @@ class KasedKarimDB {
     } catch (e) {
       return [...(typeof INITIAL_PRODUCTS !== "undefined" ? INITIAL_PRODUCTS : [])];
     }
+  }
+
+  getPublicProducts() {
+    return this.getProducts().filter(p => p && p.active !== false && p.hidden !== true && p.status !== "draft" && p.status !== "archived");
   }
 
   getProductById(id) {
@@ -874,6 +899,11 @@ class KasedKarimDB {
       throw new Error("بيانات المنتج غير مكتملة: الاسم إجباري");
     }
 
+    const rawStock = (productData.stock !== undefined && productData.stock !== null && productData.stock !== "")
+      ? parseInt(productData.stock, 10)
+      : (productData.inStock === false ? 0 : 10);
+    const safeStock = Number.isInteger(rawStock) && rawStock >= 0 ? rawStock : 10;
+
     const products = this.getProducts();
     const newProduct = {
       id: "kk-" + Date.now().toString().slice(-5),
@@ -885,6 +915,9 @@ class KasedKarimDB {
       price: parseFloat(productData.price) || 0,
       originalPrice: productData.originalPrice ? parseFloat(productData.originalPrice) : null,
       warranty: String(productData.warranty || ""),
+      stock: safeStock,
+      inStock: safeStock > 0,
+      active: productData.active !== false && productData.active !== 0 && productData.hidden !== true,
       image: String(productData.image || ""),
       secondaryImage: String(productData.secondaryImage || ""),
       description: String(productData.description || ""),
@@ -936,12 +969,25 @@ class KasedKarimDB {
     const oldProduct = products[idx];
     // NO automatic backup on edit: avoids heavy full-DB snapshots under load
 
+    const parsedStock = (updatedData.stock !== undefined && updatedData.stock !== null && updatedData.stock !== "")
+      ? parseInt(updatedData.stock, 10)
+      : parseInt(oldProduct.stock ?? 0, 10);
+    const safeStock = Number.isInteger(parsedStock) && parsedStock >= 0 ? parsedStock : 0;
+
+    const nextActive = updatedData.active !== undefined
+      ? (updatedData.active !== false && updatedData.active !== 0)
+      : (oldProduct.active !== false && oldProduct.active !== 0 && oldProduct.hidden !== true);
+
     const updatedProduct = {
       ...oldProduct,
       ...updatedData,
       id: productId, // Immutable product ID
       price: parseFloat(updatedData.price) || 0,
       originalPrice: updatedData.originalPrice ? parseFloat(updatedData.originalPrice) : null,
+      stock: safeStock,
+      inStock: safeStock > 0,
+      active: nextActive,
+      hidden: !nextActive,
       updatedAt: Date.now()
     };
 
@@ -2500,23 +2546,91 @@ class KasedKarimDB {
     }
   }
 
-  updateProductStock(productId, newStock) {
-    const products = this.getProducts();
-    const prod = products.find(p => p && p.id === productId);
-    if (prod) {
-      prod.stock = Math.max(0, parseInt(newStock, 10) || 0);
-      prod.inStock = prod.stock > 0;
-      try {
-        localStorage.setItem(DB_KEYS.PRODUCTS, JSON.stringify(products));
-      } catch (e) {}
-      this.sendProductToCloud(prod);
-      this.logActivity("stock_updated", `تعديل مخزون ${prod.name} إلى ${prod.stock} وحدة`);
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("kk_products_updated"));
-      }
-      return true;
+  async updateProductStock(productId, newStock) {
+    const parsed = parseInt(newStock, 10);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 1000000) {
+      return { success: false, error: "كمية المخزون يجب أن تكون رقماً صحيحاً غير سالب." };
     }
-    return false;
+    const products = this.getProducts();
+    const prod = products.find(p => p && String(p.id) === String(productId));
+    if (!prod) {
+      return { success: false, error: "المنتج غير موجود." };
+    }
+
+    const prevStock = prod.stock;
+    const prevInStock = prod.inStock;
+    prod.stock = parsed;
+    prod.inStock = parsed > 0;
+    prod.updatedAt = Date.now();
+
+    try {
+      const res = await safeApiFetch(`/api/products?id=${encodeURIComponent(String(productId))}`, {
+        method: "PATCH",
+        body: JSON.stringify({ stock: parsed })
+      });
+      if (!res.ok) {
+        prod.stock = prevStock;
+        prod.inStock = prevInStock;
+        return { success: false, error: (res.data && res.data.error) || "تعذر تحديث المخزون على الخادم." };
+      }
+    } catch (e) {
+      prod.stock = prevStock;
+      prod.inStock = prevInStock;
+      return { success: false, error: "تعذر الاتصال بالخادم لتحديث المخزون." };
+    }
+
+    try {
+      localStorage.setItem(DB_KEYS.PRODUCTS, JSON.stringify(products));
+    } catch (e) {}
+    this.logActivity("stock_updated", `تعديل مخزون ${prod.name} إلى ${prod.stock} وحدة`);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("kk_products_updated", { detail: prod }));
+    }
+    return { success: true, stock: prod.stock, product: prod };
+  }
+
+  async setProductVisibility(productId, isVisible) {
+    if (!productId) return { success: false, error: "معرف المنتج مفقود." };
+    const nextActive = Boolean(isVisible);
+    const products = this.getProducts();
+    const prod = products.find(p => p && String(p.id) === String(productId));
+    if (!prod) {
+      return { success: false, error: "المنتج غير موجود." };
+    }
+
+    const prevActive = prod.active;
+    const prevHidden = prod.hidden;
+    prod.active = nextActive;
+    prod.hidden = !nextActive;
+    prod.updatedAt = Date.now();
+
+    try {
+      const res = await safeApiFetch(`/api/products?id=${encodeURIComponent(String(productId))}`, {
+        method: "PATCH",
+        body: JSON.stringify({ active: nextActive })
+      });
+      if (!res.ok) {
+        prod.active = prevActive;
+        prod.hidden = prevHidden;
+        return { success: false, error: (res.data && res.data.error) || "تعذر تحديث حالة ظهور المنتج على الخادم." };
+      }
+    } catch (e) {
+      prod.active = prevActive;
+      prod.hidden = prevHidden;
+      return { success: false, error: "تعذر الاتصال بالخادم لتحديث حالة ظهور المنتج." };
+    }
+
+    try {
+      localStorage.setItem(DB_KEYS.PRODUCTS, JSON.stringify(products));
+    } catch (e) {}
+    this.logActivity(
+      nextActive ? "product_shown" : "product_hidden",
+      nextActive ? `إظهار المنتج للعملاء: ${prod.name}` : `إخفاء المنتج عن العملاء: ${prod.name}`
+    );
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("kk_products_updated", { detail: prod }));
+    }
+    return { success: true, active: nextActive, product: prod };
   }
 
   // --------------------------------------------------------------------------

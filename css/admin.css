@@ -2371,3 +2371,76 @@ body.is-admin-authenticated #adminPageRoot {
 
 
 
+
+/* ==========================================================================
+   ADMIN AUTH ROLE SELECTION (SUPER ADMIN / ADMIN)
+   ========================================================================== */
+.admin-role-choice-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  text-align: right;
+}
+.admin-role-choice-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 1rem 1.1rem;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(255, 255, 255, 0.05);
+  color: #F8FAFC;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: right;
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+.admin-role-choice-btn:hover {
+  transform: translateY(-2px);
+  border-color: rgba(197, 160, 89, 0.65);
+  background: rgba(197, 160, 89, 0.12);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+}
+.admin-role-choice-btn.is-super {
+  border-color: rgba(197, 160, 89, 0.45);
+  background: linear-gradient(135deg, rgba(197, 160, 89, 0.16), rgba(197, 160, 89, 0.05));
+}
+.admin-role-choice-icon {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.15rem;
+  background: rgba(197, 160, 89, 0.18);
+  color: var(--accent, #C5A059);
+  border: 1px solid rgba(197, 160, 89, 0.35);
+}
+.admin-role-choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 1;
+}
+.admin-role-choice-text strong {
+  font-size: 1rem;
+  font-weight: 800;
+  color: #F8FAFC;
+}
+.admin-role-choice-text small {
+  font-size: 0.78rem;
+  color: #CBD5E1;
+  line-height: 1.35;
+}
+.admin-role-choice-arrow {
+  color: #94A3B8;
+  font-size: 0.85rem;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+.admin-role-choice-btn:hover .admin-role-choice-arrow {
+  color: var(--accent, #C5A059);
+  transform: translateX(-3px);
+}

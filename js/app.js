@@ -202,6 +202,7 @@ function initApp() {
   initLightingCeremony();
   loadProducts();
   loadCart();
+  reconcileCartWithStock(false);
   renderCategoryTabs();
   renderSubBarCategories();
   renderMobileAccordionCategories();
@@ -238,10 +239,27 @@ async function checkEmailVerificationParam() {
 }
 window.checkEmailVerificationParam = checkEmailVerificationParam;
 
+function isProductPubliclyVisible(p) {
+  return Boolean(
+    p &&
+    typeof p === "object" &&
+    !Object.prototype.hasOwnProperty.call(p, "__proto__") &&
+    !p.deleted_at &&
+    p.deleted !== true &&
+    p.active !== false &&
+    p.active !== 0 &&
+    p.hidden !== true &&
+    p.status !== "draft" &&
+    p.status !== "archived"
+  );
+}
+
 // 1. Load Products from Database Engine with Prototype Pollution Defense
 function loadProducts() {
   if (window.KK_DB) {
-    STATE.products = window.KK_DB.getProducts();
+    STATE.products = typeof window.KK_DB.getPublicProducts === "function"
+      ? window.KK_DB.getPublicProducts()
+      : window.KK_DB.getProducts().filter(isProductPubliclyVisible);
     return;
   }
   const saved = localStorage.getItem(STORAGE_KEYS.PRODUCTS);
@@ -249,15 +267,15 @@ function loadProducts() {
     try {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
-        STATE.products = parsed.filter(p => p && typeof p === "object" && !Object.prototype.hasOwnProperty.call(p, "__proto__"));
+        STATE.products = parsed.filter(isProductPubliclyVisible);
       } else {
-        STATE.products = typeof INITIAL_PRODUCTS !== "undefined" ? [...INITIAL_PRODUCTS] : [];
+        STATE.products = (typeof INITIAL_PRODUCTS !== "undefined" ? [...INITIAL_PRODUCTS] : []).filter(isProductPubliclyVisible);
       }
     } catch (e) {
-      STATE.products = typeof INITIAL_PRODUCTS !== "undefined" ? [...INITIAL_PRODUCTS] : [];
+      STATE.products = (typeof INITIAL_PRODUCTS !== "undefined" ? [...INITIAL_PRODUCTS] : []).filter(isProductPubliclyVisible);
     }
   } else {
-    STATE.products = typeof INITIAL_PRODUCTS !== "undefined" ? [...INITIAL_PRODUCTS] : [];
+    STATE.products = (typeof INITIAL_PRODUCTS !== "undefined" ? [...INITIAL_PRODUCTS] : []).filter(isProductPubliclyVisible);
   }
 }
 
@@ -300,6 +318,11 @@ function saveCart() {
   window.STATE = STATE;
   localStorage.setItem(STORAGE_KEYS.CART, JSON.stringify(STATE.cart));
   updateCartUI();
+  if (typeof syncProductCardStockButtons === "function") syncProductCardStockButtons();
+  const qvModal = document.getElementById("quickViewModal");
+  if (qvModal && qvModal.classList.contains("active") && typeof syncQuickViewStockControls === "function") {
+    syncQuickViewStockControls();
+  }
   window.dispatchEvent(new CustomEvent("kk_cart_updated", { detail: STATE.cart }));
 }
 
@@ -751,11 +774,141 @@ function applyDynamicSettings() {
 }
 
 // -----------------------------------------------------------------------------
+// 3.5. STOCK HELPERS & CART-STOCK RECONCILIATION
+// -----------------------------------------------------------------------------
+function getProductStock(product) {
+  if (!product) return 0;
+  if (product.stock === undefined || product.stock === null || product.stock === "") {
+    return product.inStock === false ? 0 : 10;
+  }
+  const parsed = parseInt(product.stock, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+window.getProductStock = getProductStock;
+
+function getCartQtyForProduct(productId) {
+  if (!Array.isArray(STATE.cart)) return 0;
+  const found = STATE.cart.find(c => c && String(c.id) === String(productId));
+  return found ? Math.max(0, parseInt(found.qty, 10) || 0) : 0;
+}
+
+function formatStockLabel(stock, isEn) {
+  if (stock <= 0) return isEn ? "Out of Stock" : "غير متوفر حالياً";
+  if (stock === 1) return isEn ? "Only 1 left in stock" : "متبقي قطعة واحدة فقط";
+  if (stock === 2) return isEn ? "Only 2 left in stock" : "متبقي قطعتان فقط";
+  if (stock <= 5) return isEn ? `Only ${stock} left in stock` : `متبقي ${stock} قطع فقط`;
+  return isEn ? `In Stock (${stock} available)` : `متوفر (${stock} قطعة)`;
+}
+
+function reconcileCartWithStock(notify = false) {
+  if (!Array.isArray(STATE.cart) || STATE.cart.length === 0) return false;
+  if (!Array.isArray(STATE.products) || STATE.products.length === 0) return false;
+
+  const isEn = typeof isCurrentEn === "function" ? isCurrentEn() : false;
+  let changed = false;
+  const adjustedNames = [];
+  const removedNames = [];
+  const nextCart = [];
+
+  STATE.cart.forEach(item => {
+    if (!item || !item.id) return;
+    const prod = STATE.products.find(p => p && String(p.id) === String(item.id));
+    if (!prod) {
+      const catalogProd = (window.KK_DB && typeof window.KK_DB.getProductById === "function")
+        ? window.KK_DB.getProductById(item.id)
+        : null;
+      if (catalogProd && !isProductPubliclyVisible(catalogProd)) {
+        changed = true;
+        removedNames.push(catalogProd.name || item.name || item.id);
+      } else {
+        nextCart.push(item);
+      }
+      return;
+    }
+    const stock = getProductStock(prod);
+    const curQty = Math.max(1, parseInt(item.qty, 10) || 1);
+    if (stock <= 0) {
+      changed = true;
+      removedNames.push(prod.name || item.name || item.id);
+    } else if (curQty > stock) {
+      changed = true;
+      adjustedNames.push(`${prod.name || item.name} (${stock})`);
+      nextCart.push({ ...item, qty: stock });
+    } else {
+      nextCart.push(item);
+    }
+  });
+
+  if (changed) {
+    STATE.cart = nextCart;
+    saveCart();
+    if (notify && typeof showToast === "function") {
+      if (removedNames.length > 0 && adjustedNames.length > 0) {
+        showToast(isEn
+          ? "Cart updated to match current stock availability."
+          : `تم تحديث السلة حسب المخزون المتاح (تم حذف: ${removedNames.join("، ")}، وتعديل: ${adjustedNames.join("، ")}).`);
+      } else if (removedNames.length > 0) {
+        showToast(isEn
+          ? `Removed out-of-stock item(s): ${removedNames.join(", ")}`
+          : `تمت إزالة منتج نفد مخزونه من السلة: ${removedNames.join("، ")}.`);
+      } else if (adjustedNames.length > 0) {
+        showToast(isEn
+          ? `Adjusted quantity to available stock: ${adjustedNames.join(", ")}`
+          : `تم تعديل الكمية في السلة لتطابق المتاح بالمخزون: ${adjustedNames.join("، ")}.`);
+      }
+    }
+  }
+  return changed;
+}
+window.reconcileCartWithStock = reconcileCartWithStock;
+
+function syncProductCardStockButtons() {
+  const isEn = typeof isCurrentEn === "function" ? isCurrentEn() : false;
+  const buttons = document.querySelectorAll('button[data-action="add-to-cart"][data-id]');
+  buttons.forEach(btn => {
+    const prodId = btn.dataset.id;
+    const prod = STATE.products.find(p => p && String(p.id) === String(prodId));
+    if (!prod) return;
+    const stock = getProductStock(prod);
+    const inCart = getCartQtyForProduct(prodId);
+    const isAvailable = stock > 0;
+    const isMaxInCart = isAvailable && inCart >= stock;
+    const span = btn.querySelector("span");
+    const icon = btn.querySelector("i");
+
+    if (!isAvailable) {
+      btn.disabled = true;
+      btn.style.opacity = "0.5";
+      btn.style.cursor = "not-allowed";
+      btn.title = isEn ? "Out of Stock" : "غير متوفر";
+      if (icon) icon.className = "fas fa-ban";
+      if (span) span.textContent = isEn ? "Sold Out" : "نفد";
+    } else if (isMaxInCart) {
+      btn.disabled = true;
+      btn.style.opacity = "0.65";
+      btn.style.cursor = "not-allowed";
+      btn.title = isEn ? `Max available (${stock}) in cart` : `تمت إضافة كل المتاح (${stock} قطعة)`;
+      if (icon) icon.className = "fas fa-check";
+      if (span) span.textContent = isEn ? "Max in Cart" : "الحد الأقصى بالسلة";
+    } else {
+      btn.disabled = false;
+      btn.style.opacity = "";
+      btn.style.cursor = "";
+      btn.title = isEn ? "Add to Cart" : "أضف للسلة";
+      if (icon) icon.className = "fas fa-plus";
+      if (span) span.textContent = isEn ? "Add" : "أضف للسلة";
+    }
+  });
+}
+
+// -----------------------------------------------------------------------------
 // 4. PRODUCT CARD BUILDER (Safe DOM Construction)
 // -----------------------------------------------------------------------------
 function createProductCard(item, { isEn, currencyStr, CAT_EN_MAP, CAT_AR_EN_MAP, STYLE_EN_MAP }) {
-  const stock = item.stock !== undefined ? item.stock : 10;
+  const stock = getProductStock(item);
   const isAvailable = stock > 0;
+  const inCartQty = getCartQtyForProduct(item.id);
+  const isMaxInCart = isAvailable && inCartQty >= stock;
   const displayName = (isEn && item.enName) ? item.enName : item.name;
   const displayCategory = isEn 
     ? (item.enCategory || CAT_EN_MAP[item.category] || CAT_AR_EN_MAP[item.categoryName] || "Lighting")
@@ -870,6 +1023,18 @@ function createProductCard(item, { isEn, currencyStr, CAT_EN_MAP, CAT_AR_EN_MAP,
   }
   bodyDiv.appendChild(specsDiv);
 
+  // Stock availability indicator (always visible on product card)
+  const stockStateClass = !isAvailable ? "is-out-of-stock" : (stock <= 5 ? "is-low-stock" : "is-in-stock");
+  const stockIconClass = !isAvailable ? "fas fa-times-circle" : (stock <= 5 ? "fas fa-exclamation-circle" : "fas fa-check-circle");
+  const stockIndicator = createSafeEl("div", {
+    class: `product-stock-indicator ${stockStateClass}`,
+    dataset: { stockIndicatorFor: String(item.id) }
+  }, [
+    createSafeEl("i", { class: stockIconClass, "aria-hidden": "true" }),
+    createSafeEl("span", { textContent: formatStockLabel(stock, isEn) })
+  ]);
+  bodyDiv.appendChild(stockIndicator);
+
   // Footer & Add to Cart button
   const priceCurrent = createSafeEl("div", { class: "product-price-current" }, [
     formatPrice(item.price) + " ",
@@ -892,20 +1057,29 @@ function createProductCard(item, { isEn, currencyStr, CAT_EN_MAP, CAT_AR_EN_MAP,
   }
   const priceCol = createSafeEl("div", { class: "product-price-col" }, priceColChildren);
 
+  const isBtnDisabled = !isAvailable || isMaxInCart;
+  const btnTitle = !isAvailable
+    ? (isEn ? "Out of Stock" : "غير متوفر")
+    : (isMaxInCart ? (isEn ? `Max available (${stock}) in cart` : `تمت إضافة كل المتاح (${stock} قطعة)`) : (isEn ? "Add to Cart" : "أضف للسلة"));
+  const btnText = !isAvailable
+    ? (isEn ? "Sold Out" : "نفد")
+    : (isMaxInCart ? (isEn ? "Max in Cart" : "الحد الأقصى بالسلة") : (isEn ? "Add" : "أضف للسلة"));
+  const btnIcon = !isAvailable ? "fas fa-ban" : (isMaxInCart ? "fas fa-check" : "fas fa-plus");
+
   const cartBtnAttrs = {
     type: "button",
     class: "btn-card-quote btn-card-quote-labeled",
-    title: isAvailable ? (isEn ? "Add to Cart" : "أضف للسلة") : (isEn ? "Out of Stock" : "غير متوفر"),
+    title: btnTitle,
     "aria-label": isAvailable ? (isEn ? `Add ${displayName} to cart` : `أضف ${displayName} إلى السلة`) : (isEn ? "Out of Stock" : "غير متوفر"),
     dataset: { action: "add-to-cart", id: item.id }
   };
-  if (!isAvailable) {
+  if (isBtnDisabled) {
     cartBtnAttrs.disabled = "disabled";
-    cartBtnAttrs.style = "opacity: 0.5; cursor: not-allowed;";
+    cartBtnAttrs.style = !isAvailable ? "opacity: 0.5; cursor: not-allowed;" : "opacity: 0.65; cursor: not-allowed;";
   }
   const addBtn = createSafeEl("button", cartBtnAttrs, [
-    createSafeEl("i", { class: "fas fa-plus", "aria-hidden": "true" }),
-    createSafeEl("span", { textContent: isAvailable ? (isEn ? "Add" : "أضف للسلة") : (isEn ? "Sold Out" : "نفد") })
+    createSafeEl("i", { class: btnIcon, "aria-hidden": "true" }),
+    createSafeEl("span", { textContent: btnText })
   ]);
 
   const footerDiv = createSafeEl("div", { class: "product-footer" }, [priceCol, addBtn]);
@@ -1105,6 +1279,87 @@ function formatPrice(num) {
   return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
+// Sync Quick View modal stock badge, quantity stepper & add button
+function syncQuickViewStockControls(resetQty = false) {
+  const item = STATE.selectedProduct;
+  if (!item) return;
+
+  const isEn = isCurrentEn();
+  const stockEl = document.getElementById("modalStockStatus") || document.getElementById("modalStockStatusBadge");
+  const qtyEl = document.getElementById("modalQtyVal");
+  const minusBtn = document.getElementById("modalQtyMinus");
+  const plusBtn = document.getElementById("modalQtyPlus");
+  const modalAddBtn = document.getElementById("modalAddQuoteBtn");
+
+  const stock = getProductStock(item);
+  const inCart = getCartQtyForProduct(item.id);
+  const remaining = Math.max(0, stock - inCart);
+
+  if (stockEl) {
+    safeClearContainer(stockEl);
+    stockEl.style.display = "inline-flex";
+    stockEl.style.alignItems = "center";
+    stockEl.style.gap = "0.4rem";
+    stockEl.style.padding = "0.35rem 0.75rem";
+    stockEl.style.borderRadius = "999px";
+    stockEl.style.fontWeight = "700";
+
+    const label = formatStockLabel(stock, isEn);
+    const inCartSuffix = (stock > 0 && inCart > 0)
+      ? (isEn ? ` • ${inCart} in cart` : ` • في سلتك: ${inCart}`)
+      : "";
+
+    if (stock > 0) {
+      const isLow = stock <= 5;
+      stockEl.appendChild(createSafeEl("i", {
+        class: isLow ? "fas fa-exclamation-circle" : "fas fa-check-circle",
+        "aria-hidden": "true"
+      }));
+      stockEl.appendChild(createSafeEl("span", { textContent: label + inCartSuffix }));
+      stockEl.style.color = isLow ? "#B45309" : "#047857";
+      stockEl.style.background = isLow ? "rgba(180, 83, 9, 0.12)" : "rgba(4, 120, 87, 0.12)";
+    } else {
+      stockEl.appendChild(createSafeEl("i", { class: "fas fa-times-circle", "aria-hidden": "true" }));
+      stockEl.appendChild(createSafeEl("span", { textContent: label }));
+      stockEl.style.color = "#B91C1C";
+      stockEl.style.background = "rgba(185, 28, 28, 0.12)";
+    }
+  }
+
+  let current = qtyEl ? (parseInt(qtyEl.textContent, 10) || 1) : 1;
+  if (remaining <= 0) {
+    current = 0;
+  } else if (resetQty || current < 1) {
+    current = 1;
+  } else if (current > remaining) {
+    current = remaining;
+  }
+  if (qtyEl) qtyEl.textContent = String(current);
+
+  if (minusBtn) minusBtn.disabled = remaining <= 0 || current <= 1;
+  if (plusBtn) plusBtn.disabled = remaining <= 0 || current >= remaining;
+
+  if (modalAddBtn) {
+    const span = modalAddBtn.querySelector("span");
+    if (stock <= 0) {
+      modalAddBtn.disabled = true;
+      modalAddBtn.style.opacity = "0.55";
+      modalAddBtn.style.cursor = "not-allowed";
+      if (span) span.textContent = isEn ? "Out of Stock" : "غير متوفر حالياً";
+    } else if (remaining <= 0) {
+      modalAddBtn.disabled = true;
+      modalAddBtn.style.opacity = "0.65";
+      modalAddBtn.style.cursor = "not-allowed";
+      if (span) span.textContent = isEn ? "Max Stock in Cart" : "تم بلوغ الحد الأقصى بالمخزون";
+    } else {
+      modalAddBtn.disabled = false;
+      modalAddBtn.style.opacity = "";
+      modalAddBtn.style.cursor = "";
+      if (span) span.textContent = isEn ? "Add to Cart" : "إضافة إلى السلة";
+    }
+  }
+}
+
 // 5. Quick View Modal (Safe DOM Construction)
 function openQuickView(productId) {
   const item = STATE.products.find(p => p.id === productId);
@@ -1127,32 +1382,9 @@ function openQuickView(productId) {
 
   const isEn = isCurrentEn();
   const currencyStr = window.KK_I18N ? window.KK_I18N.t("currency") : "ج.م";
-  const stock = item.stock !== undefined ? item.stock : 10;
 
-  // Stock Status Badge
-  if (stockEl) {
-    safeClearContainer(stockEl);
-    stockEl.style.display = "inline-flex";
-    stockEl.style.alignItems = "center";
-    stockEl.style.gap = "0.35rem";
-    if (stock > 0) {
-      stockEl.appendChild(createSafeEl("i", { class: "fas fa-check-circle", "aria-hidden": "true" }));
-      stockEl.appendChild(createSafeEl("span", {
-        textContent: " " + (isEn ? `In Stock (${stock} units)` : `متوفر بالمعرض (${stock} قطعة)`)
-      }));
-      stockEl.style.color = "#047857";
-      stockEl.style.background = "rgba(4, 120, 87, 0.12)";
-    } else {
-      stockEl.appendChild(createSafeEl("i", { class: "fas fa-times-circle", "aria-hidden": "true" }));
-      stockEl.appendChild(createSafeEl("span", {
-        textContent: " " + (isEn ? "Out of Stock" : "غير متوفر حالياً")
-      }));
-      stockEl.style.color = "#B91C1C";
-      stockEl.style.background = "rgba(185, 28, 28, 0.12)";
-    }
-  }
-
-  if (qtyEl) qtyEl.textContent = "1";
+  // Stock Status Badge, Stepper & Add Button
+  syncQuickViewStockControls(true);
 
   if (modalImg) {
     setSafeImageWithFallback(modalImg, item.image, DEFAULT_FALLBACK_IMAGE);
@@ -1260,12 +1492,34 @@ function closeQuickView() {
 
 // 6. Cart Management (Safe Plain Text & Isolated Storage)
 function addToCart(productId, qty = 1, openDrawer = false) {
-  const item = STATE.products.find(p => p.id === productId);
-  if (!item) return;
+  const item = STATE.products.find(p => String(p.id) === String(productId));
+  if (!item) return false;
 
-  const existing = STATE.cart.find(c => c.id === productId);
+  const isEn = isCurrentEn();
+  const stock = getProductStock(item);
+  if (stock <= 0) {
+    showToast(isEn
+      ? `Sorry, "${item.enName || item.name}" is currently out of stock.`
+      : `عفواً، المنتج "${item.name}" غير متوفر حالياً في المخزون.`);
+    return false;
+  }
+
+  const existing = STATE.cart.find(c => String(c.id) === String(productId));
+  const currentInCart = existing ? Math.max(0, parseInt(existing.qty, 10) || 0) : 0;
+  const remaining = stock - currentInCart;
+
+  if (remaining <= 0) {
+    showToast(isEn
+      ? `You already have the maximum available quantity (${stock}) in your cart.`
+      : `الحد الأقصى المتاح من "${item.name}" هو ${stock} قطعة وهي موجودة بالفعل في سلتك.`);
+    return false;
+  }
+
+  const requested = Math.max(1, parseInt(qty, 10) || 1);
+  const toAdd = Math.min(requested, remaining);
+
   if (existing) {
-    existing.qty += Math.max(1, parseInt(qty, 10) || 1);
+    existing.qty = currentInCart + toAdd;
   } else {
     STATE.cart.push({
       id: String(item.id),
@@ -1273,7 +1527,7 @@ function addToCart(productId, qty = 1, openDrawer = false) {
       price: Number(item.price) || 0,
       image: sanitizeImageUrl(item.image),
       categoryName: String(item.categoryName || "إضاءة"),
-      qty: Math.max(1, parseInt(qty, 10) || 1)
+      qty: toAdd
     });
   }
 
@@ -1281,18 +1535,58 @@ function addToCart(productId, qty = 1, openDrawer = false) {
   if (openDrawer) {
     toggleCartDrawer(true);
   }
-  showToast(`تمت إضافة "${item.name}" إلى السلة بنجاح`);
+  if (toAdd < requested) {
+    showToast(isEn
+      ? `Added ${toAdd} unit(s) of "${item.enName || item.name}" (only ${stock} available in stock).`
+      : `تمت إضافة ${toAdd} قطعة فقط من "${item.name}" حسب المتاح في المخزون (${stock} قطعة).`);
+  } else {
+    showToast(isEn
+      ? `Added "${item.enName || item.name}" to your cart.`
+      : `تمت إضافة "${item.name}" إلى السلة بنجاح`);
+  }
+  return true;
 }
 
 function updateCartItemQty(productId, delta) {
-  const target = STATE.cart.find(item => item.id === productId);
+  const target = STATE.cart.find(item => String(item.id) === String(productId));
   if (!target) return;
-  const nextQty = (parseInt(target.qty, 10) || 1) + delta;
+  const curQty = parseInt(target.qty, 10) || 1;
+  const nextQty = curQty + delta;
   if (nextQty <= 0) {
     removeFromCart(productId);
     return;
   }
-  target.qty = Math.min(99, nextQty);
+
+  const prod = STATE.products.find(p => String(p.id) === String(productId))
+    || (window.KK_DB && typeof window.KK_DB.getProductById === "function" ? window.KK_DB.getProductById(productId) : null);
+  const stock = prod ? getProductStock(prod) : 99;
+  const isEn = isCurrentEn();
+
+  if (stock <= 0) {
+    showToast(isEn
+      ? `"${target.name}" is now out of stock and has been removed.`
+      : `عفواً، نفد المخزون من "${target.name}" وتمت إزالته من السلة.`);
+    removeFromCart(productId);
+    return;
+  }
+
+  if (delta > 0 && curQty >= stock) {
+    showToast(isEn
+      ? `Cannot add more. Only ${stock} available in stock.`
+      : `لا يمكن زيادة الكمية، المتاح في المخزون من "${target.name}" هو ${stock} قطعة فقط.`);
+    target.qty = stock;
+    saveCart();
+    return;
+  }
+
+  if (nextQty > stock) {
+    target.qty = stock;
+    showToast(isEn
+      ? `Quantity limited to ${stock} available in stock.`
+      : `الحد الأقصى المتاح في المخزون هو ${stock} قطعة فقط.`);
+  } else {
+    target.qty = Math.min(999, nextQty);
+  }
   saveCart();
 }
 window.updateCartItemQty = updateCartItemQty;
@@ -1343,12 +1637,38 @@ function updateCartUI() {
       setSafeImageWithFallback(img, item.image, DEFAULT_FALLBACK_IMAGE);
       row.appendChild(img);
 
+      const liveProd = STATE.products.find(p => p && String(p.id) === String(item.id));
+      const itemStock = liveProd ? getProductStock(liveProd) : null;
+      const isAtMaxStock = itemStock !== null && item.qty >= itemStock;
+
       const infoDiv = createSafeEl("div", { class: "cart-item-info" });
       infoDiv.appendChild(createSafeEl("div", { class: "cart-item-name", textContent: String(item.name) }));
       infoDiv.appendChild(createSafeEl("div", {
         class: "cart-item-spec",
         textContent: `${item.categoryName || "إضاءة"} • سعر القطعة: ${formatPrice(item.price)} ج.م`
       }));
+      if (itemStock !== null) {
+        const stockHintText = itemStock <= 0
+          ? "نفد المخزون"
+          : (isAtMaxStock ? `المتاح بالمخزون: ${itemStock} (تم بلوغ الحد الأقصى)` : `المتاح بالمخزون: ${itemStock} قطعة`);
+        infoDiv.appendChild(createSafeEl("div", {
+          class: "cart-item-stock-hint",
+          style: `font-size: 0.72rem; font-weight: 700; margin-top: 0.15rem; color: ${itemStock <= 0 ? "#B91C1C" : (isAtMaxStock || itemStock <= 3 ? "#B45309" : "#047857")};`,
+          textContent: stockHintText
+        }));
+      }
+
+      const incBtnAttrs = {
+        type: "button",
+        class: "cart-qty-btn",
+        dataset: { action: "cart-qty-inc", itemId: item.id },
+        "aria-label": isAtMaxStock ? "وصلت للحد الأقصى المتاح بالمخزون" : "زيادة الكمية",
+        title: isAtMaxStock ? `الحد الأقصى المتاح (${itemStock})` : "زيادة الكمية",
+        textContent: "+"
+      };
+      if (isAtMaxStock) {
+        incBtnAttrs.disabled = "disabled";
+      }
 
       const qtyStepper = createSafeEl("div", { class: "cart-qty-stepper", role: "group", "aria-label": "تعديل الكمية" }, [
         createSafeEl("button", {
@@ -1360,14 +1680,7 @@ function updateCartUI() {
           textContent: "−"
         }),
         createSafeEl("span", { class: "cart-qty-val", textContent: String(item.qty) }),
-        createSafeEl("button", {
-          type: "button",
-          class: "cart-qty-btn",
-          dataset: { action: "cart-qty-inc", itemId: item.id },
-          "aria-label": "زيادة الكمية",
-          title: "زيادة الكمية",
-          textContent: "+"
-        })
+        createSafeEl("button", incBtnAttrs)
       ]);
 
       const priceRow = createSafeEl("div", { class: "cart-item-price-row" }, [
@@ -1400,6 +1713,7 @@ function toggleCartDrawer(open) {
   const drawer = document.getElementById("cartDrawerBackdrop");
   if (!drawer) return;
   if (open) {
+    reconcileCartWithStock(true);
     drawer.classList.add("active");
   } else {
     drawer.classList.remove("active");
@@ -1412,6 +1726,7 @@ async function sendWhatsAppQuotation() {
   if (!STATE.cart || STATE.cart.length === 0) {
     loadCart();
   }
+  reconcileCartWithStock(true);
   if (!STATE.cart || STATE.cart.length === 0) {
     showToast("يرجى اختيار وحدات إضاءة أولاً لتأكيد طلبك");
     return;
@@ -1703,12 +2018,29 @@ function setupEventListeners() {
 
   if (minusBtn && plusBtn && qtyVal) {
     minusBtn.addEventListener("click", () => {
-      let current = parseInt(qtyVal.textContent) || 1;
-      if (current > 1) qtyVal.textContent = current - 1;
+      let current = parseInt(qtyVal.textContent, 10) || 1;
+      if (current > 1) {
+        qtyVal.textContent = String(current - 1);
+        syncQuickViewStockControls(false);
+      }
     });
     plusBtn.addEventListener("click", () => {
-      let current = parseInt(qtyVal.textContent) || 1;
-      qtyVal.textContent = current + 1;
+      const item = STATE.selectedProduct;
+      if (!item) return;
+      const stock = getProductStock(item);
+      const inCart = getCartQtyForProduct(item.id);
+      const remaining = Math.max(0, stock - inCart);
+      let current = parseInt(qtyVal.textContent, 10) || 0;
+      if (current >= remaining) {
+        const isEn = isCurrentEn();
+        showToast(isEn
+          ? `Cannot increase quantity. Only ${stock} available in stock.`
+          : `لا يمكن زيادة الكمية، المتاح في المخزون ${stock} قطعة فقط.`);
+        syncQuickViewStockControls(false);
+        return;
+      }
+      qtyVal.textContent = String(current + 1);
+      syncQuickViewStockControls(false);
     });
   }
 
@@ -1717,9 +2049,14 @@ function setupEventListeners() {
   if (modalAddBtn) {
     modalAddBtn.addEventListener("click", () => {
       if (!STATE.selectedProduct) return;
-      const qty = parseInt(document.getElementById("modalQtyVal")?.textContent) || 1;
-      addToCart(STATE.selectedProduct.id, qty);
-      closeQuickView();
+      const qty = parseInt(document.getElementById("modalQtyVal")?.textContent, 10) || 1;
+      if (qty <= 0) return;
+      const added = addToCart(STATE.selectedProduct.id, qty);
+      if (added) {
+        closeQuickView();
+      } else {
+        syncQuickViewStockControls(false);
+      }
     });
   }
 
@@ -1769,8 +2106,22 @@ function setupEventListeners() {
   // Real-time Cloud Sync Listeners
   window.addEventListener("kk_products_updated", () => {
     loadProducts();
+    reconcileCartWithStock(false);
     renderCategoryTabs();
     renderProducts();
+    updateCartUI();
+    if (STATE.selectedProduct) {
+      const refreshed = STATE.products.find(p => p && String(p.id) === String(STATE.selectedProduct.id));
+      const qvModal = document.getElementById("quickViewModal");
+      if (refreshed) {
+        STATE.selectedProduct = refreshed;
+        if (qvModal && qvModal.classList.contains("active")) {
+          syncQuickViewStockControls(false);
+        }
+      } else if (qvModal && qvModal.classList.contains("active")) {
+        closeQuickView();
+      }
+    }
   });
 
   window.addEventListener("kk_categories_updated", () => {
