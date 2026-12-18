@@ -2452,7 +2452,7 @@ function renderTurnstileWidget(containerId, options = {}, attempt = 0) {
     const widgetId = window.turnstile.render(`#${containerId}`, {
       sitekey: siteKey,
       theme: "light",
-      size: "flexible",
+      size: "normal",
       language: isEn ? "en" : "ar",
       ...(options || {})
     });
