@@ -532,13 +532,13 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
         });
       }
 
-      // Phone Normalization & Validation (Axis 5)
+      // Phone Normalization & Validation (local & international numbers: 7-18 digits)
       const rawPhone = typeof rawCustomer.phone === "string" ? rawCustomer.phone : "";
       const normalizedPhone = normalizePhoneNumber(rawPhone);
-      if (!normalizedPhone || normalizedPhone.length < 11 || (!normalizedPhone.startsWith("01") && !normalizedPhone.startsWith("201"))) {
+      if (!normalizedPhone || normalizedPhone.length < 7 || normalizedPhone.length > 18) {
         return res.status(400).json({
           success: false,
-          error: "رقم الهاتف غير صحيح. يجب أن يتكون من 11 رقماً ويبدأ بكود شبكات المحمول المصرية (010, 011, 012, 015)."
+          error: "رقم الهاتف غير صحيح. يرجى إدخال رقم هاتف صحيح (من 7 إلى 18 رقماً، محلي أو دولي)."
         });
       }
 

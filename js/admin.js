@@ -4083,36 +4083,28 @@ function validateCustomerPhone(phone) {
   if (!phone || !phone.trim()) {
     return { valid: false, message: "يرجى إدخال رقم الهاتف / واتساب لتأكيد الطلب" };
   }
-  const clean = phone.replace(/[\s\-\(\)]/g, "");
+  const normalized = phone
+    .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0))
+    .trim();
+  const hasPlus = normalized.startsWith("+");
+  const digits = normalized.replace(/[^0-9]/g, "");
+  const cleanPhone = (hasPlus ? "+" : "") + digits;
 
-  // Egyptian standard mobile format: exactly 11 digits starting with 010, 011, 012, or 015
-  const egStandardRegex = /^(010|011|012|015)[0-9]{8}$/;
-  // Egyptian with country code (+20 or 0020 or 20)
-  const egIntlRegex = /^(\+?20|0020)(10|11|12|15)[0-9]{8}$/;
-  // International complete format: minimum 10 digits
-  const generalIntlRegex = /^\+[0-9]{10,15}$/;
-
-  if (egStandardRegex.test(clean)) {
-    return { valid: true, cleanPhone: clean };
-  }
-  if (egIntlRegex.test(clean)) {
-    return { valid: true, cleanPhone: clean };
-  }
-  if (generalIntlRegex.test(clean)) {
-    return { valid: true, cleanPhone: clean };
-  }
-
-  if (clean.length < 11) {
+  if (digits.length < 7) {
     return {
       valid: false,
-      message: `⚠️ رقم الهاتف ناقص (${clean.length} أرقام فقط)! يجب إدخال 11 رقماً كاملاً (مثال: 01012345678)`
+      message: "⚠️ رقم الهاتف قصير جداً! يرجى إدخال رقم صحيح (7 أرقام على الأقل)"
+    };
+  }
+  if (digits.length > 18) {
+    return {
+      valid: false,
+      message: "⚠️ رقم الهاتف طويل جداً! يرجى التأكد من الرقم"
     };
   }
 
-  return {
-    valid: false,
-    message: "⚠️ يرجى إدخال رقم هاتف محمول مصري صحيح مكون من 11 رقماً يبدأ بـ 010 أو 011 أو 012 أو 015"
-  };
+  return { valid: true, cleanPhone };
 }
 
 function validateCustomerAddress(address) {

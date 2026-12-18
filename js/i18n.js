@@ -182,7 +182,7 @@
 
       // Auth & Form Placeholders
       ph_fullName: "مثال: كريم محمود",
-      ph_phone: "010XXXXXXXX (11 رقماً)",
+      ph_phone: "010XXXXXXXX أو +9665XXXXXXXX (محلي أو دولي)",
       ph_email: "client@domain.com",
       ph_password: "•••••••• (6 خانات على الأقل)",
       ph_loginIdentifier: "010XXXXXXXX أو client@domain.com",
@@ -356,7 +356,7 @@
 
       // Auth & Form Placeholders
       ph_fullName: "e.g., Karim Mahmoud",
-      ph_phone: "010XXXXXXXX (11 digits)",
+      ph_phone: "+2010XXXXXXXX or any international number",
       ph_email: "client@domain.com",
       ph_password: "•••••••• (min 6 characters)",
       ph_loginIdentifier: "010XXXXXXXX or client@domain.com",

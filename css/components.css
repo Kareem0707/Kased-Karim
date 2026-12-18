@@ -1386,3 +1386,43 @@ html[dir="ltr"] .track-progress-fill {
 }
 
 
+
+/* Cloudflare Turnstile Responsive Widget Container (prevents mobile/RTL clipping) */
+.turnstile-widget-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-height: 70px;
+  margin: 1rem 0 0.5rem;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  direction: ltr;
+  overflow: visible;
+  position: relative;
+  z-index: 2;
+  box-sizing: border-box;
+}
+.turnstile-widget-wrap > div {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  min-height: 65px !important;
+  display: flex !important;
+  justify-content: center !important;
+  overflow: visible !important;
+}
+.turnstile-widget-wrap iframe {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-height: 65px !important;
+  display: block !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  border-radius: 6px;
+}
+@media (max-width: 360px) {
+  .turnstile-widget-wrap > div {
+    transform: scale(0.9);
+    transform-origin: center top;
+  }
+}

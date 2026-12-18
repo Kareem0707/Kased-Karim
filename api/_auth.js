@@ -2655,8 +2655,8 @@ export function normalizePhoneNumber(rawPhone) {
     normalized = normalized.slice(2);
   }
 
-  // 4. Ensure leading zero for 10-digit Egyptian mobile (10xxxxxxxx -> 010xxxxxxxx)
-  if (normalized.length === 10 && normalized.startsWith("1")) {
+  // 4. Ensure leading zero for 10-digit Egyptian mobile (10/11/12/15xxxxxxxx -> 01xxxxxxxxx)
+  if (normalized.length === 10 && /^1[0125]/.test(normalized)) {
     normalized = "0" + normalized;
   }
 
@@ -2670,8 +2670,8 @@ export function timingSafePhoneCompare(storedPhone, inputPhone) {
   const normA = normalizePhoneNumber(storedPhone);
   const normB = normalizePhoneNumber(inputPhone);
 
-  // If either is empty or under 8 digits, fail closed with constant-time dummy operation
-  if (!normA || !normB || normA.length < 8 || normB.length < 8) {
+  // If either is empty or under 7 digits, fail closed with constant-time dummy operation
+  if (!normA || !normB || normA.length < 7 || normB.length < 7) {
     const dummyA = crypto.createHash("sha256").update("invalid_dummy_salt_a").digest();
     const dummyB = crypto.createHash("sha256").update("invalid_dummy_salt_b").digest();
     crypto.timingSafeEqual(dummyA, dummyB);

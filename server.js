@@ -1632,10 +1632,10 @@ const server = http.createServer(async (req, res) => {
         return sendError(res, 400, "يرجى كتابة اسم العميل بشكل صحيح (حرفين على الأقل).");
       }
 
-      // Egyptian Mobile Phone Validation (010, 011, 012, 015 - exactly 11 digits)
-      if (!customerPhone || !/^01[0125][0-9]{8}$/.test(customerPhone)) {
+      // Local & International Phone Validation (7-18 digits)
+      if (!customerPhone || customerPhone.length < 7 || customerPhone.length > 18) {
         db.prepare("DELETE FROM idempotency_locks WHERE key = ?").run(cleanIdempKey);
-        return sendError(res, 400, "يرجى إدخال رقم هاتف مصري صحيح مكون من 11 رقماً يبدأ بـ 01 (لا يمكن إتمام الطلب برقم هاتف فارغ أو غير صالح).");
+        return sendError(res, 400, "يرجى إدخال رقم هاتف صحيح (من 7 إلى 18 رقماً، محلي أو دولي).");
       }
 
       // Extract remaining customer attributes
@@ -2585,8 +2585,8 @@ const server = http.createServer(async (req, res) => {
       if (!name || name.length < 2) {
         return sendError(res, 400, "يرجى كتابة اسم العميل بشكل صحيح (حرفين على الأقل)");
       }
-      if (!phone || !/^01[0125][0-9]{8}$/.test(phone)) {
-        return sendError(res, 400, "يرجى إدخال رقم هاتف مصري صحيح مكون من 11 رقماً يبدأ بـ 01");
+      if (!phone || phone.length < 7 || phone.length > 18) {
+        return sendError(res, 400, "يرجى إدخال رقم هاتف صحيح (من 7 إلى 18 رقماً، محلي أو دولي)");
       }
 
       // Deep Email Validation: Syntax, Disposable Domains & DNS MX Records

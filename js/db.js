@@ -1027,10 +1027,25 @@ class KasedKarimDB {
     }
 
     // Backend confirmed Soft Delete (Layer 1 passed + Layer 2 persisted deleted_at & deleted_by)
+    const preDeleteProducts = [...products];
     products = products.filter(p => p && String(p.id) !== targetIdStr);
     try {
       localStorage.setItem(DB_KEYS.PRODUCTS, JSON.stringify(products));
     } catch (e) {}
+
+    // Lightweight, non-blocking products-only backup (never blocks UI or crashes on heavy data)
+    const scheduleBackup = typeof requestIdleCallback === "function"
+      ? (fn) => requestIdleCallback(fn, { timeout: 1500 })
+      : (fn) => setTimeout(fn, 0);
+    scheduleBackup(() => {
+      try {
+        this.saveProductsOnlyBackupPoint(
+          `نسخة منتجات تلقائية قبل حذف: ${(target && target.name) ? target.name : targetIdStr}`,
+          preDeleteProducts,
+          target || null
+        );
+      } catch (e) {}
+    });
 
     this.logActivity(
       "product_deleted",
@@ -1893,6 +1908,108 @@ class KasedKarimDB {
     }
   }
 
+  saveProductsOnlyBackupPoint(label = "نسخة احتياطية للمنتجات", productsList = null, deletedProduct = null) {
+    const rawProducts = Array.isArray(productsList) ? productsList : this.getProducts();
+    const cleanBase64 = (val) => (typeof val === "string" && val.startsWith("data:") && val.length > 5000)
+      ? "assets/images/hero-white-palace.jpg"
+      : (val || "");
+
+    const compactProduct = (p, minimal = false) => {
+      if (!p || typeof p !== "object") return null;
+      if (minimal) {
+        return {
+          id: p.id,
+          name: p.name,
+          enName: p.enName || "",
+          category: p.category || "",
+          price: p.price || 0,
+          stock: p.stock ?? 0,
+          active: p.active !== false && p.active !== 0,
+          image: cleanBase64(p.image)
+        };
+      }
+      const cleanImages = Array.isArray(p.images) ? p.images.map(cleanBase64) : undefined;
+      return {
+        ...p,
+        image: cleanBase64(p.image),
+        secondaryImage: cleanBase64(p.secondaryImage),
+        ...(cleanImages !== undefined ? { images: cleanImages } : {})
+      };
+    };
+
+    let safeProducts = rawProducts.map(p => compactProduct(p, false)).filter(Boolean);
+    let serializedProducts = "";
+    const MAX_LOCAL_BYTES = 1.2 * 1024 * 1024; // 1.2 MB safe ceiling for localStorage
+    const MAX_CLOUD_BYTES = 3.5 * 1024 * 1024; // 3.5 MB safe ceiling under /api/backup 5 MB limit
+
+    try {
+      serializedProducts = JSON.stringify(safeProducts);
+      if (serializedProducts.length > MAX_LOCAL_BYTES) {
+        safeProducts = rawProducts.map(p => compactProduct(p, true)).filter(Boolean);
+        serializedProducts = JSON.stringify(safeProducts);
+      }
+    } catch (e) {
+      return null;
+    }
+
+    const nowDate = new Date();
+    const fallbackDate = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
+    const fallbackTime = nowDate.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
+
+    const newPoint = {
+      id: "PRB-" + Date.now().toString().slice(-7) + "-" + Math.floor(10 + Math.random() * 90),
+      scope: "products_only",
+      deletedProductId: deletedProduct ? String(deletedProduct.id || "") : "",
+      timestamp: Date.now(),
+      dateFormatted: fallbackDate,
+      timeFormatted: fallbackTime,
+      label: String(label || "نسخة احتياطية للمنتجات").slice(0, 180),
+      counts: { products: safeProducts.length, orders: 0, categories: 0 },
+      totalRevenue: 0,
+      data: {
+        scope: "products_only",
+        products: safeProducts,
+        ...(deletedProduct ? { deletedProduct: compactProduct(deletedProduct, false) } : {})
+      }
+    };
+
+    // Save locally only if within safe localStorage ceiling; prune oldest on QuotaExceededError
+    if (serializedProducts.length <= MAX_LOCAL_BYTES) {
+      let points = this.getWebRestorePoints();
+      points = [newPoint, ...points.filter(p => p && p.id !== newPoint.id)].slice(0, 15);
+      try {
+        localStorage.setItem(DB_KEYS.BACKUPS, JSON.stringify(points));
+      } catch (e) {
+        try {
+          const trimmed = [newPoint, ...points.slice(1, 5)];
+          localStorage.setItem(DB_KEYS.BACKUPS, JSON.stringify(trimmed));
+        } catch (err) {
+          try {
+            localStorage.setItem(DB_KEYS.BACKUPS, JSON.stringify([newPoint]));
+          } catch (err2) {}
+        }
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("kk_restore_points_updated"));
+      }
+    }
+
+    // Fire-and-forget cloud push (skip silently if payload exceeds safe cloud cap)
+    if (typeof this.isAdminUser === "function" && this.isAdminUser()) {
+      try {
+        const bodyStr = JSON.stringify(newPoint);
+        if (bodyStr.length <= MAX_CLOUD_BYTES) {
+          safeApiFetch("/api/backup", {
+            method: "POST",
+            body: bodyStr
+          }).catch(() => null);
+        }
+      } catch (e) {}
+    }
+
+    return newPoint;
+  }
+
   saveWebRestorePoint(label = "نقطة استرجاع", explicitData = null) {
     const backupData = explicitData || this.generateBackupData(label);
     let points = this.getWebRestorePoints();
@@ -2057,17 +2174,23 @@ class KasedKarimDB {
     let cloudSynced = false;
     if (syncToCloud) {
       try {
+        const isProductsOnly = backupData.scope === "products_only";
+        const restorePayload = {
+          products: Array.isArray(backupData.products) ? backupData.products : []
+        };
+        if (!isProductsOnly) {
+          if (Array.isArray(backupData.orders)) restorePayload.orders = backupData.orders;
+          if (Array.isArray(backupData.categories)) restorePayload.categories = backupData.categories;
+          if (backupData.settings && typeof backupData.settings === "object" && Object.keys(backupData.settings).length > 0) {
+            restorePayload.settings = { ...backupData.settings, updatedAt: Date.now() };
+          }
+        }
         const backupRes = await safeApiFetch("/api/backup", {
           method: "POST",
           body: JSON.stringify({
             action: "restore",
             confirm: true,
-            data: {
-              products: backupData.products || [],
-              orders: backupData.orders || [],
-              categories: backupData.categories || [],
-              settings: backupData.settings ? { ...backupData.settings, updatedAt: Date.now() } : {}
-            }
+            data: restorePayload
           })
         });
         if (backupRes.ok) {

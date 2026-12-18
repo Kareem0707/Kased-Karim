@@ -367,6 +367,38 @@ async function backupHandler(req, res, { requestId, safeBody } = {}) {
       }
 
       assertSafeRtdbPayload(body);
+
+      // Products-only lightweight snapshot: keep under dedicated paths so full backups/latest is never overwritten
+      if (body.scope === "products_only") {
+        const safeId = sanitizePathId(String(body.id || `prod_bak_${Date.now()}`));
+        const prodLatestRes = await firebaseFetch(buildSafeRtdbPath("backups", "products_latest"), {
+          method: "PUT",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        });
+        if (!prodLatestRes.ok) {
+          return res.status(502).json({ success: false, error: "تعذر حفظ نسخة احتياطية للمنتجات على السحابة." });
+        }
+        if (safeId) {
+          firebaseFetch(buildSafeRtdbPath("backups", `products_history/${safeId}`), {
+            method: "PUT",
+            cache: "no-store",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body)
+          }).catch(() => null);
+        }
+        await recordAuditLog({
+          action: "backup_products_snapshot",
+          entityType: "product",
+          entityId: String(body.deletedProductId || safeId || "products_latest"),
+          entityName: String(body.label || "نسخة احتياطية للمنتجات"),
+          actor: getAdminActor(admin),
+          details: `حفظ نسخة احتياطية خفيفة للمنتجات فقط: ${String(body.label || "نسخة منتجات")}`
+        });
+        return res.status(200).json({ success: true, scope: "products_only", message: "تم حفظ النسخة الاحتياطية للمنتجات بنجاح." });
+      }
+
       const snapRes = await firebaseFetch(buildSafeRtdbPath("backups", "latest"), {
         method: "PUT",
         cache: "no-store",

@@ -285,11 +285,11 @@
         document.body.style.overflow = "hidden";
       }
 
-      // Render Cloudflare Turnstile Challenge for Checkout
+      // Render Cloudflare Turnstile Challenge for Checkout (after modal open transition)
       if (typeof window.renderTurnstileWidget === "function") {
         setTimeout(() => {
           window.turnstileCheckoutWidgetId = window.renderTurnstileWidget("turnstileCheckoutContainer");
-        }, 150);
+        }, 260);
       }
 
       setTimeout(() => {
@@ -334,32 +334,31 @@
   };
 
   window.validateCustomerPhone = function (phone) {
-    if (!phone) {
+    if (!phone || typeof phone !== "string") {
       return { valid: false, message: "⚠️ يرجى إدخال رقم الهاتف المحمول" };
     }
-    const clean = phone.replace(/[^0-9]/g, "");
-    if (clean.length < 11) {
+    const arabicDigitsNormalized = phone
+      .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0))
+      .trim();
+    const hasPlus = arabicDigitsNormalized.startsWith("+");
+    const digits = arabicDigitsNormalized.replace(/[^0-9]/g, "");
+    const cleanPhone = (hasPlus ? "+" : "") + digits;
+    if (digits.length < 7) {
       return {
         valid: false,
-        message: `⚠️ رقم الهاتف ناقص (${clean.length} أرقام فقط)! يجب إدخال 11 رقماً كاملاً (مثال: 01012345678)`,
-        cleanPhone: clean
+        message: "⚠️ رقم الهاتف قصير جداً! يرجى إدخال رقم صحيح (7 أرقام على الأقل، محلي أو دولي)",
+        cleanPhone
       };
     }
-    if (clean.length > 11) {
+    if (digits.length > 18) {
       return {
         valid: false,
-        message: "⚠️ رقم الهاتف زائد عن 11 رقماً! يرجى التأكد من الرقم",
-        cleanPhone: clean
+        message: "⚠️ رقم الهاتف طويل جداً! يرجى التأكد من الرقم",
+        cleanPhone
       };
     }
-    if (!clean.startsWith("01")) {
-      return {
-        valid: false,
-        message: "⚠️ يجب أن يبدأ رقم الهاتف المصري بـ 01 (مثال: 010 أو 011 أو 012 أو 015)",
-        cleanPhone: clean
-      };
-    }
-    return { valid: true, cleanPhone: clean };
+    return { valid: true, cleanPhone };
   };
 
   window.validateCustomerAddress = function (address) {
@@ -404,13 +403,17 @@
     if (phoneInput && !phoneInput.dataset.hasListener) {
       phoneInput.dataset.hasListener = "true";
       phoneInput.addEventListener("input", () => {
-        phoneInput.value = phoneInput.value.replace(/[^0-9]/g, "");
+        const raw = phoneInput.value
+          .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
+          .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0));
+        const sanitized = raw.replace(/[^0-9+\s\-()]/g, "");
+        if (phoneInput.value !== sanitized) phoneInput.value = sanitized;
         const val = validateCustomerPhone(phoneInput.value);
         if (val.valid) {
           phoneInput.classList.remove("is-invalid");
           phoneInput.classList.add("is-valid");
           if (phoneError) phoneError.classList.remove("show");
-        } else if (phoneInput.value.length >= 11) {
+        } else if (phoneInput.value.replace(/[^0-9]/g, "").length >= 18) {
           phoneInput.classList.add("is-invalid");
           phoneInput.classList.remove("is-valid");
           if (phoneError) {
@@ -418,6 +421,9 @@
             span.textContent = val.message;
             phoneError.classList.add("show");
           }
+        } else {
+          phoneInput.classList.remove("is-invalid", "is-valid");
+          if (phoneError) phoneError.classList.remove("show");
         }
       });
     }

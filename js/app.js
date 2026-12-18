@@ -2442,13 +2442,24 @@ function renderTurnstileWidget(containerId, options = {}, attempt = 0) {
   }
 
   try {
+    const prevWidgetId = container.dataset.turnstileWidgetId;
+    if (prevWidgetId && typeof window.turnstile.remove === "function") {
+      try { window.turnstile.remove(prevWidgetId); } catch (e) {}
+    }
+    delete container.dataset.turnstileWidgetId;
     container.replaceChildren();
-    return window.turnstile.render(`#${containerId}`, {
+    const isEn = typeof isCurrentEn === "function" ? isCurrentEn() : false;
+    const widgetId = window.turnstile.render(`#${containerId}`, {
       sitekey: siteKey,
-      theme: "auto",
-      language: "ar",
+      theme: "light",
+      size: "flexible",
+      language: isEn ? "en" : "ar",
       ...(options || {})
     });
+    if (widgetId !== undefined && widgetId !== null) {
+      container.dataset.turnstileWidgetId = String(widgetId);
+    }
+    return widgetId;
   } catch (err) {
     console.warn("[Turnstile] Render warning:", err.message);
     return null;
@@ -2732,9 +2743,13 @@ async function handleCustomerRegister(e) {
     return;
   }
 
-  const cleanPhone = phone.replace(/[^0-9]/g, "");
-  if (!/^01[0125][0-9]{8}$/.test(cleanPhone)) {
-    showToast("يرجى إدخال رقم هاتف مصري صحيح (11 رقماً يبدأ بـ 01)", "error");
+  const normPhone = phone
+    .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0))
+    .trim();
+  const cleanPhone = normPhone.replace(/[^0-9]/g, "");
+  if (cleanPhone.length < 7 || cleanPhone.length > 18) {
+    showToast("يرجى إدخال رقم هاتف صحيح (من 7 إلى 18 رقماً، محلي أو دولي)", "error");
     return;
   }
 

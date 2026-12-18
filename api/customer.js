@@ -224,9 +224,9 @@ async function customerHandler(req, res, { requestId, safeBody } = {}) {
         return res.status(400).json({ success: false, error: "يرجى كتابة اسم العميل بشكل صحيح (حرفين على الأقل)" });
       }
 
-      // Validate standard Egyptian mobile number format (010, 011, 012, 015 - exactly 11 digits)
-      if (!phone || !/^01[0125][0-9]{8}$/.test(phone)) {
-        return res.status(400).json({ success: false, error: "يرجى إدخال رقم هاتف مصري صحيح مكون من 11 رقماً يبدأ بـ 01" });
+      // Validate local or international phone number (7-18 digits)
+      if (!phone || phone.length < 7 || phone.length > 18) {
+        return res.status(400).json({ success: false, error: "يرجى إدخال رقم هاتف صحيح (من 7 إلى 18 رقماً، محلي أو دولي)" });
       }
 
       // Deep Email Validation: Syntax, Disposable/Temp Domains & DNS MX Records
@@ -789,8 +789,8 @@ async function customerHandler(req, res, { requestId, safeBody } = {}) {
       // 2. Phone
       if (typeof body.phone === "string") {
         const cleanPhone = body.phone.replace(/[^0-9]/g, "");
-        if (!/^01[0125][0-9]{8}$/.test(cleanPhone)) {
-          return res.status(400).json({ success: false, error: "يرجى إدخال رقم هاتف مصري صحيح مكون من 11 رقماً يبدأ بـ 01" });
+        if (cleanPhone.length < 7 || cleanPhone.length > 18) {
+          return res.status(400).json({ success: false, error: "يرجى إدخال رقم هاتف صحيح (من 7 إلى 18 رقماً، محلي أو دولي)" });
         }
         if (cleanPhone !== existingCustomer.phone) {
           const allCust = await fetchCustomers();

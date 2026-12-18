@@ -1298,6 +1298,27 @@ async function productsHandler(req, res, { requestId, safeBody } = {}) {
         return res.status(502).json({ success: false, error: "تعذر تنفيذ الحذف اللطيف للمنتج على السحابة." });
       }
 
+      // Lightweight, non-blocking server-side backup of the deleted product record (strip huge base64 > 5KB)
+      try {
+        const stripHeavy = (v) => (typeof v === "string" && v.startsWith("data:") && v.length > 5000 ? "" : v);
+        const backupRecord = {
+          ...existingProduct,
+          image: stripHeavy(existingProduct.image),
+          secondaryImage: stripHeavy(existingProduct.secondaryImage),
+          ...(Array.isArray(existingProduct.images) ? { images: existingProduct.images.map(stripHeavy) } : {}),
+          _backupMeta: { deleted_at: nowIso, deleted_by: actor, reason: "pre_soft_delete_product_backup" }
+        };
+        const bakKey = sanitizePathId(`${safeId}_${Date.now()}`);
+        if (bakKey) {
+          firebaseFetch(buildSafeRtdbPath("backups", `deleted_products/${bakKey}`), {
+            method: "PUT",
+            cache: "no-store",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(backupRecord)
+          }).catch(() => null);
+        }
+      } catch (bakErr) {}
+
       await bumpSyncMetadata("product_soft_delete");
       await recordAuditLog({
         action: "product_soft_deleted",

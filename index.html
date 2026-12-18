@@ -74,7 +74,7 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css" integrity="sha512-z3gLpd7yknf1YoNbCzqRKc4qyor8gaKU1qmn+CShxbuBusANI9QpRohGBreCFkKxLhei6S9CQXFEbbKuqLg0DA==" crossorigin="anonymous" referrerpolicy="no-referrer">
 
   <link rel="stylesheet" href="css/style.css?v=18.0">
-  <link rel="stylesheet" href="css/components.css?v=18.0">
+  <link rel="stylesheet" href="css/components.css?v=19.0">
 
   <script type="application/ld+json">
   {
@@ -1041,13 +1041,13 @@
               <span data-i18n="labelPhone">رقم الهاتف / واتساب لتأكيد الطلب</span>
               <span style="color: #EF4444; font-weight: 800;">*</span>
             </label>
-            <input type="tel" id="custPhoneInput" name="custPhone" class="form-input" placeholder="010XXXXXXXX (11 رقماً كاملاً)" required maxlength="15" autocomplete="tel" dir="ltr" style="text-align: right;" data-i18n-placeholder="labelPhone">
+            <input type="tel" id="custPhoneInput" name="custPhone" class="form-input" placeholder="+2010XXXXXXXX أو أي رقم دولي" required maxlength="24" autocomplete="tel" dir="ltr" style="text-align: right;" data-i18n-placeholder="labelPhone">
             <div class="form-field-hint">
-              <span>رقم هاتف محمول كامل (11 رقماً، يبدأ بـ 010 أو 011 أو 012 أو 015)</span>
+              <span>يقبل الأرقام المصرية والدولية مع كود الدولة (مثال: 01012345678 أو +9665XXXXXXXX أو +1...)</span>
             </div>
             <div class="form-field-error" id="custPhoneError">
               <i class="fas fa-circle-exclamation"></i>
-              <span>يرجى إدخال رقم هاتف محمول كامل مكون من 11 رقماً بدون نقص (مثال: 01012345678)</span>
+              <span>يرجى إدخال رقم هاتف صحيح (من 7 إلى 18 رقماً، مع إمكانية إضافة + وكود الدولة)</span>
             </div>
           </div>
 
@@ -1102,7 +1102,7 @@
         </details>
 
         <!-- Cloudflare Turnstile Bot Defense Container for Checkout -->
-        <div id="turnstileCheckoutContainer" style="margin-top: 1rem; display: flex; justify-content: center; min-height: 65px;"></div>
+        <div id="turnstileCheckoutContainer" class="turnstile-widget-wrap" dir="ltr"></div>
 
         <div style="display: flex; gap: 0.75rem; margin-top: 1rem;">
           <button type="submit" id="btnSubmitCheckout" class="btn-primary" style="flex: 1; justify-content: center; padding: 0.85rem; font-weight: 700;">
@@ -1177,7 +1177,7 @@
         </div>
         <div class="form-group" style="margin-bottom: 0.85rem;">
           <label class="form-label" for="custRegPhone" data-i18n="labelPhone">رقم الهاتف المحمول</label>
-          <input type="tel" id="custRegPhone" class="form-input" placeholder="010XXXXXXXX (11 رقماً)" data-i18n-placeholder="ph_phone" required dir="ltr" style="text-align: right;" autocomplete="tel">
+          <input type="tel" id="custRegPhone" class="form-input" placeholder="+2010XXXXXXXX أو أي رقم دولي" data-i18n-placeholder="ph_phone" required maxlength="24" dir="ltr" style="text-align: right;" autocomplete="tel">
         </div>
         <div class="form-group" style="margin-bottom: 0.85rem;">
           <label class="form-label" for="custRegEmail" data-i18n="labelEmail">البريد الإلكتروني (اختياري)</label>
@@ -1189,7 +1189,7 @@
         </div>
 
         <!-- Cloudflare Turnstile Bot Defense Container for Registration -->
-        <div id="turnstileRegisterContainer" style="margin-bottom: 1rem; display: flex; justify-content: center; min-height: 65px;"></div>
+        <div id="turnstileRegisterContainer" class="turnstile-widget-wrap" dir="ltr"></div>
 
         <button type="submit" id="btnCustomerRegSubmit" class="btn-primary" style="width: 100%; justify-content: center; padding: 0.75rem; font-weight: 700;" data-i18n="btnRegister">
           <span>إنشاء حساب جديد</span>
@@ -1322,7 +1322,7 @@
         <label for="trackSearchInput" class="visually-hidden" style="position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0;">كود الطلب</label>
         <input type="text" id="trackSearchInput" class="track-search-input" placeholder="كود الطلب (مثال: ORD-XXXX-XXXX)" aria-label="رقم أو كود الطلب">
         <label for="trackPhoneInput" class="visually-hidden" style="position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0;">رقم الهاتف المسجل</label>
-        <input type="tel" id="trackPhoneInput" class="track-search-input" placeholder="رقم الهاتف المسجل (010XXXXXXXX)" aria-label="رقم الهاتف المسجل بالطلب" dir="ltr" style="text-align: right;">
+        <input type="tel" id="trackPhoneInput" class="track-search-input" placeholder="رقم الهاتف المسجل (محلي أو دولي)" aria-label="رقم الهاتف المسجل بالطلب" dir="ltr" style="text-align: right;">
         <button type="button" id="trackSearchBtn" class="btn-primary" style="padding: 0.75rem 1.25rem; min-height: 46px; background: #141414; color: #FFFFFF; font-weight: 700; white-space: nowrap;" data-action="search-track-order" aria-label="تتبع الطلب">
           <i class="fas fa-search" aria-hidden="true"></i>
           <span>تتبع</span>
@@ -1448,10 +1448,10 @@
   <!-- Cloudflare Turnstile Anti-Bot Security API -->
   <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
 
-  <script src="js/i18n.js?v=28.0" defer></script>
+  <script src="js/i18n.js?v=29.0" defer></script>
   <script src="js/data.js?v=28.0" defer></script>
-  <script src="js/db.js?v=32.0" defer></script>
-  <script src="js/app.js?v=32.0" defer></script>
-  <script src="js/checkout.js?v=30.0" defer></script>
+  <script src="js/db.js?v=33.0" defer></script>
+  <script src="js/app.js?v=33.0" defer></script>
+  <script src="js/checkout.js?v=31.0" defer></script>
 </body>
 </html>
