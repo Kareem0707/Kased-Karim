@@ -987,6 +987,8 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
         } catch (e) {}
       }
 
+      await bumpSyncMetadata("order_created").catch(() => null);
+
       return res.status(201).json({
         success: true,
         message: "تم استلام وتأكيد طلبكم بنجاح تام في معارض قاصد كريم!",

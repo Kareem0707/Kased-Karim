@@ -862,6 +862,30 @@ function reconcileCartWithStock(notify = false) {
 }
 window.reconcileCartWithStock = reconcileCartWithStock;
 
+function getCardStockDisplay(stock, inCart, isEn) {
+  const isAvailable = stock > 0;
+  const remaining = Math.max(0, stock - inCart);
+  if (!isAvailable) {
+    return {
+      stateClass: "is-out-of-stock",
+      iconClass: "fas fa-times-circle",
+      label: formatStockLabel(0, isEn)
+    };
+  }
+  if (remaining <= 0) {
+    return {
+      stateClass: "is-low-stock",
+      iconClass: "fas fa-exclamation-circle",
+      label: isEn ? "0 left (all in your cart)" : "متبقي 0 (الكمية كاملة في سلتك)"
+    };
+  }
+  return {
+    stateClass: remaining <= 5 ? "is-low-stock" : "is-in-stock",
+    iconClass: remaining <= 5 ? "fas fa-exclamation-circle" : "fas fa-check-circle",
+    label: formatStockLabel(remaining, isEn)
+  };
+}
+
 function syncProductCardStockButtons() {
   const isEn = typeof isCurrentEn === "function" ? isCurrentEn() : false;
   const buttons = document.querySelectorAll('button[data-action="add-to-cart"][data-id]');
@@ -898,6 +922,22 @@ function syncProductCardStockButtons() {
       if (icon) icon.className = "fas fa-plus";
       if (span) span.textContent = isEn ? "Add" : "أضف للسلة";
     }
+  });
+
+  // Immediately update local stock pills on every rendered product card (device-only deduction until checkout)
+  const indicators = document.querySelectorAll("[data-stock-indicator-for]");
+  indicators.forEach(ind => {
+    const prodId = ind.dataset.stockIndicatorFor;
+    const prod = STATE.products.find(p => p && String(p.id) === String(prodId));
+    if (!prod) return;
+    const stock = getProductStock(prod);
+    const inCart = getCartQtyForProduct(prodId);
+    const display = getCardStockDisplay(stock, inCart, isEn);
+    ind.className = `product-stock-indicator ${display.stateClass}`;
+    const iconEl = ind.querySelector("i");
+    const textEl = ind.querySelector("span");
+    if (iconEl) iconEl.className = display.iconClass;
+    if (textEl) textEl.textContent = display.label;
   });
 }
 
@@ -1023,15 +1063,14 @@ function createProductCard(item, { isEn, currencyStr, CAT_EN_MAP, CAT_AR_EN_MAP,
   }
   bodyDiv.appendChild(specsDiv);
 
-  // Stock availability indicator (always visible on product card)
-  const stockStateClass = !isAvailable ? "is-out-of-stock" : (stock <= 5 ? "is-low-stock" : "is-in-stock");
-  const stockIconClass = !isAvailable ? "fas fa-times-circle" : (stock <= 5 ? "fas fa-exclamation-circle" : "fas fa-check-circle");
+  // Stock availability indicator (shows local remaining stock after this device's cart)
+  const stockDisplay = getCardStockDisplay(stock, inCartQty, isEn);
   const stockIndicator = createSafeEl("div", {
-    class: `product-stock-indicator ${stockStateClass}`,
+    class: `product-stock-indicator ${stockDisplay.stateClass}`,
     dataset: { stockIndicatorFor: String(item.id) }
   }, [
-    createSafeEl("i", { class: stockIconClass, "aria-hidden": "true" }),
-    createSafeEl("span", { textContent: formatStockLabel(stock, isEn) })
+    createSafeEl("i", { class: stockDisplay.iconClass, "aria-hidden": "true" }),
+    createSafeEl("span", { textContent: stockDisplay.label })
   ]);
   bodyDiv.appendChild(stockIndicator);
 
@@ -1304,13 +1343,15 @@ function syncQuickViewStockControls(resetQty = false) {
     stockEl.style.borderRadius = "999px";
     stockEl.style.fontWeight = "700";
 
-    const label = formatStockLabel(stock, isEn);
     const inCartSuffix = (stock > 0 && inCart > 0)
       ? (isEn ? ` • ${inCart} in cart` : ` • في سلتك: ${inCart}`)
       : "";
 
     if (stock > 0) {
-      const isLow = stock <= 5;
+      const label = remaining > 0
+        ? formatStockLabel(remaining, isEn)
+        : (isEn ? "0 left to add" : "متبقي 0 للإضافة");
+      const isLow = remaining <= 5;
       stockEl.appendChild(createSafeEl("i", {
         class: isLow ? "fas fa-exclamation-circle" : "fas fa-check-circle",
         "aria-hidden": "true"
@@ -1320,7 +1361,7 @@ function syncQuickViewStockControls(resetQty = false) {
       stockEl.style.background = isLow ? "rgba(180, 83, 9, 0.12)" : "rgba(4, 120, 87, 0.12)";
     } else {
       stockEl.appendChild(createSafeEl("i", { class: "fas fa-times-circle", "aria-hidden": "true" }));
-      stockEl.appendChild(createSafeEl("span", { textContent: label }));
+      stockEl.appendChild(createSafeEl("span", { textContent: formatStockLabel(0, isEn) }));
       stockEl.style.color = "#B91C1C";
       stockEl.style.background = "rgba(185, 28, 28, 0.12)";
     }
@@ -1648,12 +1689,13 @@ function updateCartUI() {
         textContent: `${item.categoryName || "إضاءة"} • سعر القطعة: ${formatPrice(item.price)} ج.م`
       }));
       if (itemStock !== null) {
+        const remaining = Math.max(0, itemStock - item.qty);
         const stockHintText = itemStock <= 0
           ? "نفد المخزون"
-          : (isAtMaxStock ? `المتاح بالمخزون: ${itemStock} (تم بلوغ الحد الأقصى)` : `المتاح بالمخزون: ${itemStock} قطعة`);
+          : (remaining === 0 ? "المتبقي بالمخزون: 0 (تم بلوغ الحد الأقصى)" : `المتبقي بالمخزون: ${remaining} قطعة`);
         infoDiv.appendChild(createSafeEl("div", {
           class: "cart-item-stock-hint",
-          style: `font-size: 0.72rem; font-weight: 700; margin-top: 0.15rem; color: ${itemStock <= 0 ? "#B91C1C" : (isAtMaxStock || itemStock <= 3 ? "#B45309" : "#047857")};`,
+          style: `font-size: 0.72rem; font-weight: 700; margin-top: 0.15rem; color: ${itemStock <= 0 ? "#B91C1C" : (remaining <= 3 ? "#B45309" : "#047857")};`,
           textContent: stockHintText
         }));
       }
@@ -2164,6 +2206,20 @@ function setupEventListeners() {
     applyDynamicSettings();
     if (typeof updateCustomerButtonUI === "function") updateCustomerButtonUI();
     if (window.KK_I18N) window.KK_I18N.applyLanguageToDOM();
+  });
+
+  window.addEventListener("storage", (ev) => {
+    if (!ev || !ev.key) return;
+    if (ev.key === STORAGE_KEYS.CART) {
+      loadCart();
+      updateCartUI();
+      syncProductCardStockButtons();
+    } else if (ev.key.toLowerCase().includes("product")) {
+      loadProducts();
+      reconcileCartWithStock(false);
+      renderProducts();
+      updateCartUI();
+    }
   });
 
   window.addEventListener("kk_customer_auth_changed", () => {

@@ -539,14 +539,14 @@ class KasedKarimDB {
         }, 15000);
       }
 
-      // Catalog & Settings polling: every 90s (reduces redundant storefront bandwidth by 78%)
+      // Catalog & Settings polling: every 30s so stock deductions after orders sync promptly across users
       catalogInterval = setInterval(() => {
         if (typeof document !== "undefined" && !document.hidden) {
           this.syncProductsFromCloud(true);
           this.syncCategoriesFromCloud();
           this.syncSettingsFromCloud();
         }
-      }, 90000);
+      }, 30000);
     };
 
     const stopBackgroundSync = () => {

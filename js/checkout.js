@@ -687,6 +687,9 @@
         localStorage.removeItem("kased_karim_quotation_cart");
         if (typeof updateCartUI === "function") updateCartUI();
         if (typeof saveCart === "function") saveCart();
+        if (window.KK_DB && typeof window.KK_DB.syncProductsFromCloud === "function") {
+          window.KK_DB.syncProductsFromCloud(false).catch(() => {});
+        }
 
         // Save customer details for fast future orders
         try {
