@@ -437,9 +437,16 @@ async function ordersHandler(req, res, { requestId, safeBody } = {}) {
         });
       }
 
-      // 2. Verified Account Enforcement (SENSITIVE OPERATION: 403 Forbidden for Unverified Accounts)
+      // 2. Mandatory Authenticated & Verified Account Enforcement (Google Sign-In / Verified Customer)
       const customerAuth = verifyCustomerRequest(req);
-      if (customerAuth && customerAuth.sub) {
+      if (!customerAuth || !customerAuth.sub) {
+        return res.status(401).json({
+          success: false,
+          authRequired: true,
+          error: "يرجى تسجيل الدخول بحساب Google أولاً لإتمام الطلب وحفظه في حسابك."
+        });
+      }
+      {
         const isVerified = customerAuth.email_verified === true || customerAuth.emailVerified === true;
         if (!isVerified) {
           let liveVerified = false;

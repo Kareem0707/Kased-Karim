@@ -1732,6 +1732,17 @@ async function sendWhatsAppQuotation() {
     return;
   }
 
+  const loggedInCustomer = window.KK_DB && typeof window.KK_DB.getCustomer === "function"
+    ? window.KK_DB.getCustomer()
+    : null;
+  if (!loggedInCustomer) {
+    showToast("⚠️ يرجى تسجيل الدخول بحساب Google أولاً لتأكيد الطلب وحفظه في حسابك.");
+    if (typeof window.openCheckoutModal === "function") {
+      window.openCheckoutModal();
+    }
+    return;
+  }
+
   showToast("⏳ جاري حجز كود الطلب وتجهيز رسالة الواتساب...");
 
   try {
@@ -2157,6 +2168,10 @@ function setupEventListeners() {
 
   window.addEventListener("kk_customer_auth_changed", () => {
     if (typeof updateCustomerButtonUI === "function") updateCustomerButtonUI();
+    const cm = document.getElementById("checkoutModal");
+    if (cm && cm.classList.contains("active") && typeof window.openCheckoutModal === "function") {
+      window.openCheckoutModal();
+    }
   });
 
   // Safe Deep-link Support (profile & order tracking only — no checkout cart injection)
@@ -2546,10 +2561,12 @@ window.initGoogleIdentityServices = function () {
       cancel_on_tap_outside: true
     });
 
-    const slot = document.getElementById("googleOfficialBtnSlot");
-    if (slot) {
+    ["googleOfficialBtnSlot", "checkoutGoogleBtnSlot"].forEach((slotId) => {
+      const slot = document.getElementById(slotId);
+      if (!slot) return;
       safeClearContainer(slot);
       slot.style.display = "flex";
+      const maxW = Math.min(320, Math.max(240, (slot.parentElement?.clientWidth || 320) - 8));
       google.accounts.id.renderButton(slot, {
         theme: "outline",
         size: "large",
@@ -2557,9 +2574,13 @@ window.initGoogleIdentityServices = function () {
         shape: "rectangular",
         text: "continue_with",
         logo_alignment: "left",
-        width: 320
+        width: maxW
       });
-    }
+      if (slotId === "checkoutGoogleBtnSlot") {
+        const fb = document.getElementById("btnCheckoutGoogleFallback");
+        if (fb) fb.style.display = "none";
+      }
+    });
   } catch (err) {
     console.warn("Google ID init note:", err);
   }
@@ -2571,8 +2592,9 @@ window.completeGoogleCustomerSignIn = async function (credential) {
     return;
   }
 
-  const slot = document.getElementById("googleOfficialBtnSlot");
-  if (slot) {
+  ["googleOfficialBtnSlot", "checkoutGoogleBtnSlot"].forEach((slotId) => {
+    const slot = document.getElementById(slotId);
+    if (!slot) return;
     safeClearContainer(slot);
     slot.appendChild(createSafeEl("div", {
       style: "color: var(--accent); font-size: 0.88rem; font-weight: 700; padding: 0.5rem; display: flex; align-items: center; justify-content: center; gap: 0.5rem;"
@@ -2580,7 +2602,7 @@ window.completeGoogleCustomerSignIn = async function (credential) {
       createSafeEl("i", { class: "fas fa-spinner fa-spin" }),
       createSafeEl("span", { textContent: "جارٍ توثيق الحساب مع Google..." })
     ]));
-  }
+  });
 
   try {
     const authRes = await window.KK_DB.customerGoogleAuth(credential);

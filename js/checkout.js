@@ -163,18 +163,28 @@
       closeCartDrawer();
     }
 
-    // Guest-First Checkout: Allow immediate booking without forcing an auth wall
-    const isCustomerLoggedIn = (window.KK_DB && typeof window.KK_DB.getCustomer === "function" && window.KK_DB.getCustomer()) ||
-      (() => {
-        try {
-          const u = localStorage.getItem("kk_customer_user") || localStorage.getItem("kk_customer_account");
-          return u ? JSON.parse(u) : null;
-        } catch(e) { return null; }
-      })();
+    // Mandatory Customer Sign-In (Google) so every order is permanently linked to the customer's account
+    const isCustomerLoggedIn = (window.KK_DB && typeof window.KK_DB.getCustomer === "function" && window.KK_DB.getCustomer()) || null;
 
-    const optLoginBar = document.getElementById("checkoutOptionalLoginBar");
-    if (optLoginBar) {
-      optLoginBar.style.display = isCustomerLoggedIn ? "none" : "flex";
+    const googleGate = document.getElementById("checkoutGoogleAuthGate");
+    const checkoutForm = document.getElementById("checkoutOrderForm");
+    const signedInBadge = document.getElementById("checkoutSignedInBadge");
+    const signedInText = document.getElementById("checkoutSignedInText");
+
+    if (googleGate) {
+      googleGate.style.display = isCustomerLoggedIn ? "none" : "block";
+    }
+    if (checkoutForm) {
+      checkoutForm.style.display = isCustomerLoggedIn ? "block" : "none";
+    }
+    if (signedInBadge) {
+      signedInBadge.style.display = isCustomerLoggedIn ? "flex" : "none";
+      if (isCustomerLoggedIn && signedInText) {
+        const displayLabel = isCustomerLoggedIn.email
+          ? `تم تسجيل الدخول كـ: ${isCustomerLoggedIn.name || ""} (${isCustomerLoggedIn.email})`
+          : `تم تسجيل الدخول كـ: ${isCustomerLoggedIn.name || ""}`;
+        signedInText.textContent = displayLabel;
+      }
     }
 
     const modal = document.getElementById("checkoutModal");
@@ -283,6 +293,19 @@
       } else {
         document.body.classList.add("overlay-open");
         document.body.style.overflow = "hidden";
+      }
+
+      if (!isCustomerLoggedIn) {
+        // Render official Google Sign-In button inside the checkout gate
+        const renderCheckoutGoogle = (attempt = 0) => {
+          if (typeof window.initGoogleIdentityServices === "function" && typeof google !== "undefined" && google.accounts && google.accounts.id) {
+            window.initGoogleIdentityServices();
+          } else if (attempt < 15) {
+            setTimeout(() => renderCheckoutGoogle(attempt + 1), 300);
+          }
+        };
+        setTimeout(() => renderCheckoutGoogle(0), 60);
+        return;
       }
 
       // Render Cloudflare Turnstile Challenge for Checkout (after modal open transition)
@@ -604,6 +627,12 @@
       ? window.KK_DB.getCustomer() 
       : null;
 
+    if (!currentCustomer) {
+      showToast("⚠️ يرجى تسجيل الدخول بحساب Google أولاً لإتمام الطلب.");
+      if (typeof window.openCheckoutModal === "function") window.openCheckoutModal();
+      return;
+    }
+
     // Extract Cloudflare Turnstile Verification Token
     let turnstileToken = "";
     if (window.turnstile && window.turnstileCheckoutWidgetId !== undefined) {
@@ -679,7 +708,10 @@
       }
       // On failure: DO NOT clear cart! Keep user's selections safe.
       const msg = err.message || "يرجى التحقق من الاتصال بالإنترنت";
-      if (msg.includes("403") || msg.includes("مفعّل") || msg.includes("تفعيل")) {
+      if (msg.includes("401") || msg.includes("تسجيل الدخول")) {
+        showToast(`⚠️ ${msg}`, "error", 7000);
+        if (typeof window.openCheckoutModal === "function") window.openCheckoutModal();
+      } else if (msg.includes("403") || msg.includes("مفعّل") || msg.includes("تفعيل")) {
         showToast(`⚠️ ${msg}`, "error", 9000);
       } else {
         showToast(`❌ تعذر إرسال الطلب: ${msg}`);

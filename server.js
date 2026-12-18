@@ -1497,9 +1497,12 @@ const server = http.createServer(async (req, res) => {
         return sendError(res, 400, turnstileRes.error || "فشل التحقق الأمني من اختبار مكافحة الروبوتات (Turnstile).");
       }
 
-      // Verified Customer Enforcement (SENSITIVE OPERATION: 403 Forbidden for Unverified Accounts)
+      // Mandatory Authenticated & Verified Customer Enforcement
       const customerSession = extractCustomerSession(req);
-      if (customerSession && customerSession.sub) {
+      if (!customerSession || !customerSession.sub) {
+        return sendError(res, 401, "يرجى تسجيل الدخول بحساب Google أولاً لإتمام الطلب وحفظه في حسابك.");
+      }
+      {
         const isVerified = Boolean(customerSession.email_verified === true || customerSession.emailVerified === true);
         if (!isVerified) {
           const custRec = db.prepare("SELECT email_verified FROM customers WHERE id = ?").get(customerSession.sub);

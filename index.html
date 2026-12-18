@@ -983,13 +983,13 @@
         <span class="section-tag">DIRECT LUXURY CHECKOUT</span>
         <h2 id="checkoutModalTitle" style="font-size: 1.35rem; font-weight: 800; color: var(--text-main); margin-top: 0.25rem;">تأكيد حجز وحدات الإضاءة</h2>
         <p style="font-size: 0.85rem; color: var(--text-muted); margin-top: 0.25rem;">
-          أكمل الحجز في خطوة واحدة بدون إنشاء حساب — لن تدفع شيئاً الآن.
+          سجّل دخولك بحساب Google لحفظ طلباتك ومتابعتها من أي جهاز في أي وقت — لن تدفع شيئاً الآن.
         </p>
       </div>
 
-      <div id="checkoutOptionalLoginBar" class="checkout-optional-login-bar">
-        <span>لديك حساب سابق في قاصد كريم؟</span>
-        <button type="button" class="checkout-optional-login-btn" data-action="checkout-open-login">تسجيل دخول سريع لملء بياناتك</button>
+      <div id="checkoutSignedInBadge" style="display: none; align-items: center; gap: 0.5rem; background: rgba(4, 120, 87, 0.08); border: 1px solid rgba(4, 120, 87, 0.25); color: #065F46; border-radius: var(--radius-sm); padding: 0.55rem 0.85rem; margin-bottom: 1rem; font-size: 0.82rem; font-weight: 700;">
+        <i class="fas fa-circle-check" aria-hidden="true"></i>
+        <span id="checkoutSignedInText">تم تسجيل الدخول</span>
       </div>
 
       <div style="background: #F8FAFC; border: 1px solid var(--border-light); border-radius: var(--radius-sm); padding: 0.75rem 1rem; margin-bottom: 1.15rem; font-size: 0.82rem; color: var(--text-muted); display: flex; align-items: center; gap: 0.65rem;">
@@ -1016,6 +1016,24 @@
         </div>
         <div style="margin-top: 0.4rem; font-size: 0.75rem; color: #64748B; background: #F1F5F9; padding: 4px 8px; border-radius: 4px; text-align: center;" data-i18n="codUncollected">
           💵 الدفع نقدياً عند الاستلام — لم يتم التحصيل بعد
+        </div>
+      </div>
+
+      <div id="checkoutGoogleAuthGate" style="display: none; background: #FFFFFF; border: 1.5px solid rgba(197, 160, 89, 0.45); border-radius: var(--radius-md); padding: 1.5rem 1.25rem; text-align: center; margin-top: 0.5rem; box-shadow: var(--shadow-subtle);">
+        <div style="width: 48px; height: 48px; border-radius: 50%; background: rgba(197, 160, 89, 0.12); color: var(--accent); font-size: 1.25rem; display: flex; align-items: center; justify-content: center; margin: 0 auto 0.75rem;">
+          <i class="fab fa-google" aria-hidden="true"></i>
+        </div>
+        <h3 style="font-size: 1.05rem; font-weight: 800; color: var(--text-main); margin: 0 0 0.35rem;">تسجيل الدخول بحساب Google مطلوب لإتمام الطلب</h3>
+        <p style="font-size: 0.83rem; color: var(--text-muted); margin: 0 0 1.15rem; line-height: 1.6;">
+          يتم ربط الطلب بحسابك تلقائياً لتتمكن من متابعة حالته واسترجاع تفاصيله من أي جهاز دون الحاجة لحفظ كود الطلب.
+        </p>
+        <div id="checkoutGoogleBtnSlot" style="display: flex; justify-content: center; min-height: 44px; margin-bottom: 0.65rem;" dir="ltr"></div>
+        <button type="button" id="btnCheckoutGoogleFallback" class="btn-google-auth" data-action="google-signin" style="width: 100%; max-width: 320px; display: inline-flex; align-items: center; justify-content: center; gap: 0.65rem; background: #FFFFFF; color: #1F2937; border: 1.5px solid #CBD5E1; border-radius: var(--radius-sm); padding: 0.7rem 1rem; font-weight: 700; font-size: 0.9rem; cursor: pointer; font-family: inherit;">
+          <i class="fab fa-google" style="color: #DB4437;" aria-hidden="true"></i>
+          <span>المتابعة بحساب Google</span>
+        </button>
+        <div style="margin-top: 1rem;">
+          <button type="button" class="btn-secondary" data-action="close-checkout-modal" style="font-size: 0.84rem; padding: 0.55rem 1.25rem;">إلغاء والعودة</button>
         </div>
       </div>
 
@@ -1451,7 +1469,7 @@
   <script src="js/i18n.js?v=29.0" defer></script>
   <script src="js/data.js?v=28.0" defer></script>
   <script src="js/db.js?v=33.0" defer></script>
-  <script src="js/app.js?v=34.0" defer></script>
-  <script src="js/checkout.js?v=31.0" defer></script>
+  <script src="js/app.js?v=35.0" defer></script>
+  <script src="js/checkout.js?v=32.0" defer></script>
 </body>
 </html>
